@@ -1,0 +1,25 @@
+{
+	"name": "@telos-cloud/console-web",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"check": "tsc -p tsconfig.json --noEmit"
+	},
+	"dependencies": {
+		"@radix-ui/react-popover": "^1.1.15",
+		"@tanstack/react-query": "^5.96.2",
+		"@tanstack/react-router": "^1.168.10",
+		"@xyflow/react": "^12.12.1",
+		"react": "^19.2.0",
+		"react-dom": "^19.2.0",
+		"telos": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/react": "^19.2.0",
+		"@types/react-dom": "^19.2.0",
+		"@vitejs/plugin-react": "^5.0.0",
+		"vite": "^7.0.0"
+	}
+}

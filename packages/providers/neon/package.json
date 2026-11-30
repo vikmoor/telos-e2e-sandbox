@@ -1,0 +1,17 @@
+{
+	"name": "@telos/provider-neon",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"@pulumi/pulumi": "^3.262.0",
+		"@telos/neon-sdk": "workspace:*",
+		"telos": "workspace:*"
+	}
+}

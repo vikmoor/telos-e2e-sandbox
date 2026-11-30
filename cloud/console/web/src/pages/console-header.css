@@ -1,0 +1,347 @@
+html {
+	scroll-padding-top: 4.5rem;
+}
+
+.console-header {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 1rem;
+	min-height: 3rem;
+	padding: 0.35rem clamp(0.75rem, 2vw, 1.5rem);
+	border-bottom: 1px solid var(--line);
+	background: var(--surface);
+}
+
+.console-header > .brand {
+	padding-inline: 0;
+}
+
+.project-scope {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	min-width: 0;
+	color: var(--muted);
+	font-size: 0.8rem;
+}
+
+.project-scope-field {
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	min-width: 0;
+}
+
+.project-scope-field select {
+	min-width: 0;
+	max-width: min(10rem, 100%);
+	padding: 0.35rem 0.45rem;
+	overflow: hidden;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	color: var(--fg);
+	font-weight: 550;
+	text-overflow: ellipsis;
+}
+
+.project-scope-field select:disabled {
+	color: var(--fg);
+	opacity: 1;
+}
+
+.project-scope-divider {
+	width: 1px;
+	height: 1rem;
+	flex: none;
+	background: var(--line-2);
+}
+
+.project-scope-wide {
+	white-space: nowrap;
+}
+
+.console-body {
+	display: flex;
+	min-height: calc(100vh - 3rem);
+}
+
+.console-body > .content {
+	flex: 1;
+}
+
+.console-rail {
+	width: 3.25rem;
+	flex: none;
+	border-inline-end: 1px solid var(--line);
+	background: var(--surface);
+}
+
+.console-rail nav {
+	position: sticky;
+	top: 3rem;
+	/* Above the canvas's own overlays (its summary), so a label shown on hover is never under them. */
+	z-index: 20;
+	display: grid;
+	justify-items: center;
+	gap: 0.4rem;
+	padding: 0.65rem 0;
+}
+
+.console-rail a {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 2.35rem;
+	height: 2.35rem;
+	border-radius: var(--radius-sm);
+	color: var(--fg-2);
+	text-decoration: none;
+}
+
+.console-rail a:hover,
+.console-rail a:focus-visible {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+
+.console-rail a[aria-current] {
+	background: var(--accent-soft);
+	color: var(--fg);
+	box-shadow: inset 2px 0 var(--accent);
+}
+
+.console-rail-icon {
+	font-size: 1.2rem;
+	line-height: 1;
+}
+
+.console-rail-label {
+	position: absolute;
+	inset-inline-start: calc(100% + 0.5rem);
+	z-index: 1;
+	display: none;
+	white-space: nowrap;
+	padding: 0.3rem 0.55rem;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	color: var(--fg);
+	box-shadow: var(--shadow);
+	font-size: 0.8rem;
+	pointer-events: none;
+}
+
+.console-rail a:hover .console-rail-label,
+.console-rail a:focus-visible .console-rail-label {
+	display: block;
+}
+
+.console-header .nav a[aria-current] {
+	background: var(--accent-soft);
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.console-workspace {
+	position: relative;
+	z-index: 1;
+	margin-inline-start: auto;
+}
+
+.console-workspace-trigger {
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	background: transparent;
+	padding: 0.35rem 0.5rem;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-sm);
+	color: var(--fg-2);
+	cursor: pointer;
+	font-size: 0.85rem;
+}
+
+.console-workspace-trigger::before {
+	content: "";
+	border-block: 0.27em solid transparent;
+	border-inline-start: 0.42em solid currentColor;
+}
+
+.console-workspace-trigger[data-state="open"]::before {
+	transform: rotate(90deg);
+}
+
+.console-workspace-trigger[data-state="open"],
+.console-workspace-trigger:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+
+.console-workspace-panel {
+	width: 13rem;
+	max-width: var(--radix-popover-content-available-width);
+	max-height: var(--radix-popover-content-available-height);
+	overflow: auto;
+	padding: 0.4rem;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	box-shadow: var(--shadow);
+}
+
+.console-account {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.35rem;
+	margin-top: 0.35rem;
+	padding: 0.4rem 0 0 0.5rem;
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 0.8rem;
+}
+
+.console-account > span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.console-account > button {
+	flex: none;
+}
+
+@media (max-width: 650px) {
+	html {
+		scroll-padding-top: 6.5rem;
+	}
+
+	.project-scope {
+		order: 1;
+		flex-basis: 100%;
+	}
+
+	.console-body {
+		display: block;
+	}
+
+	.console-rail {
+		width: auto;
+		border-inline-end: 0;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.console-rail nav {
+		position: static;
+		display: flex;
+		flex-wrap: wrap;
+		padding: 0.25rem 0.65rem;
+	}
+
+	.console-rail a {
+		display: flex;
+		gap: 0.35rem;
+		width: auto;
+		padding-inline: 0.45rem;
+	}
+
+	.console-rail-label {
+		display: block;
+		position: static;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		box-shadow: none;
+	}
+}
+
+@media (max-width: 420px) {
+	.project-scope-field {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.15rem;
+	}
+
+	.project-scope-field select {
+		width: 100%;
+	}
+}
+
+@media (max-height: 480px) {
+	html {
+		scroll-padding-top: 0;
+	}
+
+	.console-header {
+		position: relative;
+	}
+
+	.console-rail nav {
+		top: 0;
+	}
+}
+
+.workspace-shell {
+	display: grid;
+	grid-template-columns: 13.5rem minmax(0, 1fr);
+	min-height: 100vh;
+}
+
+.workspace-sidebar {
+	position: sticky;
+	top: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1.3rem;
+	height: 100vh;
+	padding: 0.9rem;
+	border-inline-end: 1px solid var(--line);
+	background: var(--surface);
+}
+
+.workspace-sidebar .nav {
+	display: grid;
+	gap: 0.25rem;
+}
+
+.workspace-sidebar .nav a[aria-current] {
+	background: var(--accent-soft);
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.workspace-sidebar .console-account {
+	margin-top: auto;
+}
+
+@media (max-width: 650px), (max-height: 360px) {
+	.workspace-sidebar {
+		position: static;
+		height: auto;
+	}
+}
+
+@media (max-width: 650px) {
+	.workspace-shell {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto 1fr;
+	}
+
+	.workspace-sidebar {
+		gap: 0.5rem;
+		border-inline-end: 0;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.workspace-sidebar .nav {
+		display: flex;
+		flex-wrap: wrap;
+	}
+}

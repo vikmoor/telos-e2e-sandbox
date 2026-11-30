@@ -1,0 +1,1245 @@
+{
+	"version": 1,
+	"application": "console",
+	"modules": [
+		{
+			"name": "registry",
+			"endpoints": [
+				{
+					"name": "announceAws",
+					"address": "registry.announceAws",
+					"mode": "raw",
+					"fingerprint": "8735f5baf53de40fca675fdcc6578523df34656f43e2c2898b35ed8a87d47410",
+					"http": {
+						"method": "POST",
+						"path": "/accounts/:name/announce"
+					}
+				},
+				{
+					"name": "approvePullRequest",
+					"address": "registry.approvePullRequest",
+					"mode": "command",
+					"fingerprint": "009afac8df941a79585b8afc3a05001d0a44e973924170ae6e4ee6f9e6043951",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/pulls/:number/approve"
+					}
+				},
+				{
+					"name": "authExchange",
+					"address": "registry.authExchange",
+					"mode": "raw",
+					"fingerprint": "856fbe67e2587a99ccaf616f99c0240dc987c62c513ed7ee89f722551a968048",
+					"http": {
+						"method": "POST",
+						"path": "/auth/exchange"
+					}
+				},
+				{
+					"name": "authSession",
+					"address": "registry.authSession",
+					"mode": "query",
+					"fingerprint": "09e026085edc5248dd10fe04a5ca3fd1ff9d189ee61ab8e2eb5f51741b384d1f",
+					"http": {
+						"method": "GET",
+						"path": "/auth/session"
+					}
+				},
+				{
+					"name": "authSignOut",
+					"address": "registry.authSignOut",
+					"mode": "raw",
+					"fingerprint": "579b24c3daa218be6f929e0b262b6d8b8274ba34b73f1a03414eb023ae72bd15",
+					"http": {
+						"method": "POST",
+						"path": "/auth/signout"
+					}
+				},
+				{
+					"name": "awsLink",
+					"address": "registry.awsLink",
+					"mode": "query",
+					"fingerprint": "7b8110c36c3198d0e7e3f8b83a1eff05bb575aa816b0f7efbc68a2ed36af68be",
+					"http": {
+						"method": "GET",
+						"path": "/connections/:id/link"
+					}
+				},
+				{
+					"name": "cloudflareZones",
+					"address": "registry.cloudflareZones",
+					"mode": "query",
+					"fingerprint": "2997cfa8397a2271fed7a9f0725788cb62272838284f81a00ee7a9e56f384b60",
+					"http": {
+						"method": "GET",
+						"path": "/connections/:id/zones"
+					}
+				},
+				{
+					"name": "connect",
+					"address": "registry.connect",
+					"mode": "command",
+					"fingerprint": "e02320f838c848b770af7e92f1d11110d81b2f4ef35264cf16d813cb30ca615a",
+					"http": {
+						"method": "POST",
+						"path": "/connections"
+					}
+				},
+				{
+					"name": "connectAws",
+					"address": "registry.connectAws",
+					"mode": "command",
+					"fingerprint": "456d5d3f4d2a6d30f245efe7ed96c5d0eba0b368eb9bad3fc29afaace4df9226",
+					"http": {
+						"method": "POST",
+						"path": "/connections/aws"
+					}
+				},
+				{
+					"name": "copyInstances",
+					"address": "registry.copyInstances",
+					"mode": "command",
+					"fingerprint": "21cedcc077ecd38eaa874c767bdd7033781dc9af36bbad08c8ac447c6e98e3d2",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/instances/copy"
+					}
+				},
+				{
+					"name": "createInstance",
+					"address": "registry.createInstance",
+					"mode": "command",
+					"fingerprint": "164cea080274d11796fccbcecae27570e3dbbe12b63225cd5555f09a489e6695",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/instances"
+					}
+				},
+				{
+					"name": "createProject",
+					"address": "registry.createProject",
+					"mode": "command",
+					"fingerprint": "668142ada54938ee85c2f59f464c646da2e0451012727976f4481ba2b4e0faef",
+					"http": {
+						"method": "POST",
+						"path": "/projects"
+					}
+				},
+				{
+					"name": "deleteInstance",
+					"address": "registry.deleteInstance",
+					"mode": "command",
+					"fingerprint": "3448fd86f181ede9c37495393de368c23928f520a7e199cb28f9617c16ccfbd2",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/instances/:kind/:name/delete"
+					}
+				},
+				{
+					"name": "deployActivity",
+					"address": "registry.deployActivity",
+					"mode": "query",
+					"fingerprint": "8074ab586088cd96ddd2eddf86f4e97e53c5e5c9d5d24ee291423eb5c1cc4121",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/deploys/:id/activity"
+					}
+				},
+				{
+					"name": "deployDiff",
+					"address": "registry.deployDiff",
+					"mode": "query",
+					"fingerprint": "fb8f0d6fe6749580ec720108f38411125ec73b40a94f163b0a755bb9b65d9b0c",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/deploys/:id/diff"
+					}
+				},
+				{
+					"name": "deployEnvironment",
+					"address": "registry.deployEnvironment",
+					"mode": "command",
+					"fingerprint": "90f49cc262a963aedebe273ecbe023ee9dbfb08d04809411bf7095276c5579f2",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/deploy"
+					}
+				},
+				{
+					"name": "deployPullRequest",
+					"address": "registry.deployPullRequest",
+					"mode": "command",
+					"fingerprint": "6e7f457c092e894935d91fe3dfec38e8ea6400a2c5e0b3a21368fcf1d069eb20",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/pulls/:number/deploy"
+					}
+				},
+				{
+					"name": "destroyEnvironment",
+					"address": "registry.destroyEnvironment",
+					"mode": "command",
+					"fingerprint": "8e12549acc736ad10c0c9301365fb70aac02a56aa9fe2474cac02a93c185ffbb",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/destroy"
+					}
+				},
+				{
+					"name": "detectProject",
+					"address": "registry.detectProject",
+					"mode": "query",
+					"fingerprint": "4eeb923f8e7f82fd20d70d3a85144a18f752d6592c41734035c9ae59e9d4af95",
+					"http": {
+						"method": "GET",
+						"path": "/github/repositories/:owner/:name/project"
+					}
+				},
+				{
+					"name": "disconnect",
+					"address": "registry.disconnect",
+					"mode": "command",
+					"fingerprint": "36e276fdfbbcc534f90c497a9fb394c10427e99a4a4365cddf658c0e7359d295",
+					"http": {
+						"method": "DELETE",
+						"path": "/connections/:id"
+					}
+				},
+				{
+					"name": "environmentApplication",
+					"address": "registry.environmentApplication",
+					"mode": "query",
+					"fingerprint": "eeae25a8f731917aaa60434d31c64a82ab98eca5c42f621fbca06377e66d370a",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/application"
+					}
+				},
+				{
+					"name": "environmentHealth",
+					"address": "registry.environmentHealth",
+					"mode": "query",
+					"fingerprint": "8b0e39652257b7e9b0f76c9f415946c75c4d6703106ba69ffdf548e84d49f6d7",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/health"
+					}
+				},
+				{
+					"name": "environmentInstances",
+					"address": "registry.environmentInstances",
+					"mode": "query",
+					"fingerprint": "6cbc49051dc9e30b60184e3f73849a3c93eef163b52a2faa40de7dd134cd86f4",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/instances"
+					}
+				},
+				{
+					"name": "failDeploy",
+					"address": "registry.failDeploy",
+					"mode": "command",
+					"fingerprint": "17fbd66484c9446a54bf3cd64a185570e3bd4bd4acc3fd30bb4e708509b1e915",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/deploys/:id/fail"
+					}
+				},
+				{
+					"name": "failInspection",
+					"address": "registry.failInspection",
+					"mode": "command",
+					"fingerprint": "f5bff6bd86ac19842bb975a078c3ced1e9cdc685a0b0c12c4385787aa2441451",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/inspections/:id/fail"
+					}
+				},
+				{
+					"name": "failResourceJob",
+					"address": "registry.failResourceJob",
+					"mode": "command",
+					"fingerprint": "67b5a9216082002f992c7892f9002acc35a9ffb5ffe34fb861790014b7ef7b3c",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/resource-jobs/:id/fail"
+					}
+				},
+				{
+					"name": "getCatalog",
+					"address": "registry.getCatalog",
+					"mode": "query",
+					"fingerprint": "d2f6a8d2991f3128e432fd7ac891b1097d6a8d3913ccd143a3f3cc580755b9d9",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/catalogs/:fingerprint"
+					}
+				},
+				{
+					"name": "getConfig",
+					"address": "registry.getConfig",
+					"mode": "query",
+					"fingerprint": "3430eaeebdf9115be10d8ef1f117af5cd8bc4a42814188486c0469e30351de35",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/config"
+					}
+				},
+				{
+					"name": "getDomainModel",
+					"address": "registry.getDomainModel",
+					"mode": "query",
+					"fingerprint": "851e53a56e53693c11509def5744ecb1962e45fd8694bdc676e79eb4a6685e05",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/models/:fingerprint"
+					}
+				},
+				{
+					"name": "getPreview",
+					"address": "registry.getPreview",
+					"mode": "query",
+					"fingerprint": "ef1c10710d3564c2d008d9988a6bcb6546c968675811b95ccc2272988d6a15bb",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/previews/:preview"
+					}
+				},
+				{
+					"name": "getPullRequest",
+					"address": "registry.getPullRequest",
+					"mode": "query",
+					"fingerprint": "696a438760abd5c7c52530bdf7f8cccf8868cb0153e1a808db3d9894c4122de8",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/pulls/:number"
+					}
+				},
+				{
+					"name": "getRequirements",
+					"address": "registry.getRequirements",
+					"mode": "query",
+					"fingerprint": "f787456cd5ffca527ce049212af932a22a296ee79a3518bae2e73ec0494f99c7",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/requirements"
+					}
+				},
+				{
+					"name": "getStoryboard",
+					"address": "registry.getStoryboard",
+					"mode": "query",
+					"fingerprint": "f3161b7096266fd4217748023e74d809c0161e3534254d1848f7aded23016fad",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/storyboards/:fingerprint"
+					}
+				},
+				{
+					"name": "githubComplete",
+					"address": "registry.githubComplete",
+					"mode": "command",
+					"fingerprint": "d4411c1b4085a74f7c227998deb06d2d987022cae1c0cf018a1676355ae786d3",
+					"http": {
+						"method": "POST",
+						"path": "/github/complete"
+					}
+				},
+				{
+					"name": "githubDirectories",
+					"address": "registry.githubDirectories",
+					"mode": "query",
+					"fingerprint": "5ea486b0ab62c56a6e90b921905de9e3cf8e013a79b50bd26a96ed5f09c4e4df",
+					"http": {
+						"method": "GET",
+						"path": "/github/repositories/:owner/:name/directories"
+					}
+				},
+				{
+					"name": "githubManifest",
+					"address": "registry.githubManifest",
+					"mode": "query",
+					"fingerprint": "87f8576609452a05e46081038f922ee20b697117d21b3a9ca4bb075cc2cddc55",
+					"http": {
+						"method": "GET",
+						"path": "/github/manifest"
+					}
+				},
+				{
+					"name": "githubRepositories",
+					"address": "registry.githubRepositories",
+					"mode": "query",
+					"fingerprint": "e5202ca01750fdfad7fa3a6611b7754b583e0854479570981486013cd357dfb4",
+					"http": {
+						"method": "GET",
+						"path": "/github/repositories"
+					}
+				},
+				{
+					"name": "githubWebhook",
+					"address": "registry.githubWebhook",
+					"mode": "raw",
+					"fingerprint": "8eb089edac69e71f0efa6583481db4fbc035808105a52ad6a4f70da49062d3a7",
+					"http": {
+						"method": "POST",
+						"path": "/github/webhook"
+					}
+				},
+				{
+					"name": "labelConnection",
+					"address": "registry.labelConnection",
+					"mode": "command",
+					"fingerprint": "3f94af5a16e65de2447d2c705401352f8eaf79db0f10c6bac94a630dccb4397a",
+					"http": {
+						"method": "PATCH",
+						"path": "/connections/:id"
+					}
+				},
+				{
+					"name": "listDeclared",
+					"address": "registry.listDeclared",
+					"mode": "query",
+					"fingerprint": "18cfcec36c8b2633bfb0e3aca342d240aac038af291d372c35a3b2868ec17366",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/declared"
+					}
+				},
+				{
+					"name": "listDeploys",
+					"address": "registry.listDeploys",
+					"mode": "query",
+					"fingerprint": "edddf4cbceaad5aa2345292bd82944635c75ede36c5056ae5854bb9fb2599c3a",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/deploys"
+					}
+				},
+				{
+					"name": "listEnvironmentConnections",
+					"address": "registry.listEnvironmentConnections",
+					"mode": "query",
+					"fingerprint": "a2e93e0c56df81041179e12c803a65226da7f339a74d0e9bc473126197dbca23",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/connections"
+					}
+				},
+				{
+					"name": "listEnvironments",
+					"address": "registry.listEnvironments",
+					"mode": "query",
+					"fingerprint": "d53313314ce2647b1892bad2aaae656f129507cbd4ec7da1e87993dc6884d815",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments"
+					}
+				},
+				{
+					"name": "listPreviews",
+					"address": "registry.listPreviews",
+					"mode": "query",
+					"fingerprint": "9504487895363cc7b6962349b072edb626a6ba7e1bf96a66b5fa5130a862c9ea",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/previews"
+					}
+				},
+				{
+					"name": "listProjects",
+					"address": "registry.listProjects",
+					"mode": "query",
+					"fingerprint": "358370699fcdc1d7f7f5c68f108b6ab12813df4161d196e4689c3610511ade1b",
+					"http": {
+						"method": "GET",
+						"path": "/projects"
+					}
+				},
+				{
+					"name": "listProjectSecrets",
+					"address": "registry.listProjectSecrets",
+					"mode": "query",
+					"fingerprint": "8c52e70a9f49f02e8281eb2e83cd40078386a2e1573f43ab85000065acef9459",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/secrets"
+					}
+				},
+				{
+					"name": "listPullRequests",
+					"address": "registry.listPullRequests",
+					"mode": "query",
+					"fingerprint": "1bb8ed79e7e3c4ee058a7046b85d2f03eb3d4a647dc404b40f1a203589919814",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/pulls"
+					}
+				},
+				{
+					"name": "listSecrets",
+					"address": "registry.listSecrets",
+					"mode": "query",
+					"fingerprint": "8f78dcee65cbb70fa9c7070f59611e9632c97fa95c1aba7443e678a9c4ca00a8",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/secrets"
+					}
+				},
+				{
+					"name": "listSharedSecrets",
+					"address": "registry.listSharedSecrets",
+					"mode": "query",
+					"fingerprint": "61253ce8e377f6f20febc9f6ba0d5ff16b2741480f3ea4e51d4e368c8adede1a",
+					"http": {
+						"method": "GET",
+						"path": "/secrets"
+					}
+				},
+				{
+					"name": "listWorkspaceConnections",
+					"address": "registry.listWorkspaceConnections",
+					"mode": "query",
+					"fingerprint": "416b24bbff00ab9357d7342c40cda35f041a1a27f2f59b7773ddb22c264030b5",
+					"http": {
+						"method": "GET",
+						"path": "/connections"
+					}
+				},
+				{
+					"name": "mergePullRequest",
+					"address": "registry.mergePullRequest",
+					"mode": "command",
+					"fingerprint": "08dea96031e3f75ebc02f956007cdcad191ecf6b27c472dba0719a8955d397db",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/pulls/:number/merge"
+					}
+				},
+				{
+					"name": "protectEnvironment",
+					"address": "registry.protectEnvironment",
+					"mode": "command",
+					"fingerprint": "8e9b903e5d2032b6844b37cda025acf531af538bb1e3a87cf8f082675dc34994",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/protect"
+					}
+				},
+				{
+					"name": "putBindings",
+					"address": "registry.putBindings",
+					"mode": "command",
+					"fingerprint": "352db75e3bfe3109c324c8ba76de037aee968f75947ba95d5faf02335d20b222",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/environments/:environment/bindings"
+					}
+				},
+				{
+					"name": "putConfig",
+					"address": "registry.putConfig",
+					"mode": "command",
+					"fingerprint": "d5f1aa5abd585ba56b04b549b37baa0936c1825b73a35cd691d33145c04b87a5",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/config"
+					}
+				},
+				{
+					"name": "readRequirements",
+					"address": "registry.readRequirements",
+					"mode": "command",
+					"fingerprint": "e157bbed6e59b9ba841367ecd74dca8cdba0234132469d36c0a9c960ae534e03",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/requirements"
+					}
+				},
+				{
+					"name": "reapPreviews",
+					"address": "registry.reapPreviews",
+					"mode": "command",
+					"fingerprint": "350f634c19de6f055bd0add48298c5faa4314d4e61bc402eb42f34b7fc230e23",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/previews/reap"
+					}
+				},
+				{
+					"name": "removeEnvironmentConfiguration",
+					"address": "registry.removeEnvironmentConfiguration",
+					"mode": "command",
+					"fingerprint": "2696160f4ecfa079648cc872b52b48f64d9ee8c80e8ee929a7598243b69cfc7f",
+					"http": {
+						"method": "DELETE",
+						"path": "/projects/:project/environments/:environment/config"
+					}
+				},
+				{
+					"name": "removePreview",
+					"address": "registry.removePreview",
+					"mode": "command",
+					"fingerprint": "08f4e8d211da06061501fa9234033f9b272a996108dfd1dbc2a1f23072369a78",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/previews/:preview/remove"
+					}
+				},
+				{
+					"name": "removeProject",
+					"address": "registry.removeProject",
+					"mode": "command",
+					"fingerprint": "af00df840bf6db0581bc163a8fb856cdb9627bc1b985319435608960e3738199",
+					"http": {
+						"method": "DELETE",
+						"path": "/projects/:project"
+					}
+				},
+				{
+					"name": "resourceJobLog",
+					"address": "registry.resourceJobLog",
+					"mode": "query",
+					"fingerprint": "6206f4d23aeb91314975b8622664b56b911e7df21e268e8e67ad5ed697468e11",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/resource-jobs/:id/log"
+					}
+				},
+				{
+					"name": "resumeDeploys",
+					"address": "registry.resumeDeploys",
+					"mode": "command",
+					"fingerprint": "e70c74cf9725b7a3ede6d0b8427807ec5dd085930bbb8a302debded92e3d6c20",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/environments/:environment/resume"
+					}
+				},
+				{
+					"name": "retryDeploy",
+					"address": "registry.retryDeploy",
+					"mode": "command",
+					"fingerprint": "4b6d660c8cf9418ba9e601e9b5334017e94878787674a6e4362fa104fcae1c03",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/deploys/:id/retry"
+					}
+				},
+				{
+					"name": "rollbackDeploy",
+					"address": "registry.rollbackDeploy",
+					"mode": "command",
+					"fingerprint": "1dd2883443f77271355ef0ebeda5b60f09d5ca374e2f2d583490534aa049d00f",
+					"http": {
+						"method": "POST",
+						"path": "/projects/:project/deploys/:id/rollback"
+					}
+				},
+				{
+					"name": "rollbackOptions",
+					"address": "registry.rollbackOptions",
+					"mode": "query",
+					"fingerprint": "372721e3e7f61e61b897df08f69519a6c254f546a96d377a5f4a480dcc6b8316",
+					"http": {
+						"method": "GET",
+						"path": "/projects/:project/environments/:environment/rollback"
+					}
+				},
+				{
+					"name": "saveEnvironment",
+					"address": "registry.saveEnvironment",
+					"mode": "command",
+					"fingerprint": "f2ed73d4c5ef038f5f14a2b7d8c24ce07b53e11b7b557cff47063824c46981ea",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/environments/:environment"
+					}
+				},
+				{
+					"name": "scheduledSync",
+					"address": "registry.scheduledSync",
+					"mode": "raw",
+					"fingerprint": "64f33db91fc303a386c0f774aca7b69726356fe0572d70902e250fc69adba7a2",
+					"http": {
+						"method": "POST",
+						"path": "/internal/reconcile"
+					}
+				},
+				{
+					"name": "setProjectRepository",
+					"address": "registry.setProjectRepository",
+					"mode": "command",
+					"fingerprint": "5cb37d5da8f89ac00f6ab25e1b0afc2c6a679e65a08fbb8f3cf1f1f9ac0ff17d",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/repository"
+					}
+				},
+				{
+					"name": "setProjectSecret",
+					"address": "registry.setProjectSecret",
+					"mode": "command",
+					"fingerprint": "e7f7db24c46b87fe45e09b352f86ec767cf3c250fbe00052535ae5075b90f4a7",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/secrets/:name"
+					}
+				},
+				{
+					"name": "setSecret",
+					"address": "registry.setSecret",
+					"mode": "command",
+					"fingerprint": "ed3cd4da96a4d67616fb5cae405ae9ad6bc987ae10c485de46f9a67e17c00d50",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/environments/:environment/secrets/:name"
+					}
+				},
+				{
+					"name": "setServiceRunsOn",
+					"address": "registry.setServiceRunsOn",
+					"mode": "command",
+					"fingerprint": "ddbd3f7d4368bfd787372131d0cfdda0ffe4cf7147d3a20857b5dabc88c6c2bf",
+					"http": {
+						"method": "PUT",
+						"path": "/projects/:project/environments/:environment/services/:kind/:name"
+					}
+				},
+				{
+					"name": "setSharedSecret",
+					"address": "registry.setSharedSecret",
+					"mode": "command",
+					"fingerprint": "17e0c0f1f9d1f2d2ed1f475b5cad8271d0e8b65ec530f6a2f97b00de0a42cd9a",
+					"http": {
+						"method": "PUT",
+						"path": "/secrets/:name"
+					}
+				},
+				{
+					"name": "syncWorkspace",
+					"address": "registry.syncWorkspace",
+					"mode": "command",
+					"fingerprint": "efdd48f3af15bd5040d8f46bb879b5570a202a57b6c81519de1d3ed10790fcde",
+					"http": {
+						"method": "POST",
+						"path": "/workspace/sync"
+					}
+				},
+				{
+					"name": "teardownAws",
+					"address": "registry.teardownAws",
+					"mode": "command",
+					"fingerprint": "09e2e1beb35c381b761eb5f6651b9369074c5b6d3699cc372160a3d1e4bb9760",
+					"http": {
+						"method": "POST",
+						"path": "/connections/:id/teardown"
+					}
+				},
+				{
+					"name": "unsetProjectSecret",
+					"address": "registry.unsetProjectSecret",
+					"mode": "command",
+					"fingerprint": "874789b3f764da051f33c9d5e938badfd29412041f25e4377c19fbbbe4b8eefb",
+					"http": {
+						"method": "DELETE",
+						"path": "/projects/:project/secrets/:name"
+					}
+				},
+				{
+					"name": "unsetSecret",
+					"address": "registry.unsetSecret",
+					"mode": "command",
+					"fingerprint": "034e657e805cdd0d79e6281ea7299ca790d1d06a0dfda1d169c05c300d981ee2",
+					"http": {
+						"method": "DELETE",
+						"path": "/projects/:project/environments/:environment/secrets/:name"
+					}
+				},
+				{
+					"name": "unsetSharedSecret",
+					"address": "registry.unsetSharedSecret",
+					"mode": "command",
+					"fingerprint": "6c49276c8db63755ac7c37364287b9308a63d99e53683d528e690a07cd510aa1",
+					"http": {
+						"method": "DELETE",
+						"path": "/secrets/:name"
+					}
+				},
+				{
+					"name": "verifyAws",
+					"address": "registry.verifyAws",
+					"mode": "command",
+					"fingerprint": "40dbfa587dda6b71c9a47cf3a5bdef3858e1f23580bb5c0862bbff37a3621733",
+					"http": {
+						"method": "POST",
+						"path": "/connections/:id/verify"
+					}
+				},
+				{
+					"name": "workspaceAws",
+					"address": "registry.workspaceAws",
+					"mode": "query",
+					"fingerprint": "f9c3624b392982aa4ddcd16fdbfcbc4f1940809108d1843dd9b14eeebc964973",
+					"http": {
+						"method": "GET",
+						"path": "/workspace/aws"
+					}
+				}
+			],
+			"databases": [],
+			"ports": [
+				"AwsAccess",
+				"Executor",
+				"GitHub",
+				"Host",
+				"Integrations",
+				"Probe"
+			],
+			"repositories": [],
+			"readers": [],
+			"secrets": [
+				"ConsoleSessionKey"
+			]
+		}
+	],
+	"databases": [],
+	"ports": [
+		{
+			"name": "AwsAccess",
+			"module": "registry"
+		},
+		{
+			"name": "Executor",
+			"module": "registry"
+		},
+		{
+			"name": "GitHub",
+			"module": "registry"
+		},
+		{
+			"name": "Host",
+			"module": "registry"
+		},
+		{
+			"name": "Integrations",
+			"module": "registry"
+		},
+		{
+			"name": "Probe",
+			"module": "registry"
+		}
+	],
+	"secrets": [
+		"ConsoleSessionKey"
+	],
+	"webApps": [
+		{
+			"name": "Console",
+			"api": "/api"
+		}
+	],
+	"routes": [
+		{
+			"method": "POST",
+			"path": "/accounts/:name/announce",
+			"address": "registry.announceAws"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/pulls/:number/approve",
+			"address": "registry.approvePullRequest"
+		},
+		{
+			"method": "POST",
+			"path": "/auth/exchange",
+			"address": "registry.authExchange"
+		},
+		{
+			"method": "GET",
+			"path": "/auth/session",
+			"address": "registry.authSession"
+		},
+		{
+			"method": "POST",
+			"path": "/auth/signout",
+			"address": "registry.authSignOut"
+		},
+		{
+			"method": "GET",
+			"path": "/connections/:id/link",
+			"address": "registry.awsLink"
+		},
+		{
+			"method": "GET",
+			"path": "/connections/:id/zones",
+			"address": "registry.cloudflareZones"
+		},
+		{
+			"method": "POST",
+			"path": "/connections",
+			"address": "registry.connect"
+		},
+		{
+			"method": "POST",
+			"path": "/connections/aws",
+			"address": "registry.connectAws"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/instances/copy",
+			"address": "registry.copyInstances"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/instances",
+			"address": "registry.createInstance"
+		},
+		{
+			"method": "POST",
+			"path": "/projects",
+			"address": "registry.createProject"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/instances/:kind/:name/delete",
+			"address": "registry.deleteInstance"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/deploys/:id/activity",
+			"address": "registry.deployActivity"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/deploys/:id/diff",
+			"address": "registry.deployDiff"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/deploy",
+			"address": "registry.deployEnvironment"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/pulls/:number/deploy",
+			"address": "registry.deployPullRequest"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/destroy",
+			"address": "registry.destroyEnvironment"
+		},
+		{
+			"method": "GET",
+			"path": "/github/repositories/:owner/:name/project",
+			"address": "registry.detectProject"
+		},
+		{
+			"method": "DELETE",
+			"path": "/connections/:id",
+			"address": "registry.disconnect"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/application",
+			"address": "registry.environmentApplication"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/health",
+			"address": "registry.environmentHealth"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/instances",
+			"address": "registry.environmentInstances"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/deploys/:id/fail",
+			"address": "registry.failDeploy"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/inspections/:id/fail",
+			"address": "registry.failInspection"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/resource-jobs/:id/fail",
+			"address": "registry.failResourceJob"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/catalogs/:fingerprint",
+			"address": "registry.getCatalog"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/config",
+			"address": "registry.getConfig"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/models/:fingerprint",
+			"address": "registry.getDomainModel"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/previews/:preview",
+			"address": "registry.getPreview"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/pulls/:number",
+			"address": "registry.getPullRequest"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/requirements",
+			"address": "registry.getRequirements"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/storyboards/:fingerprint",
+			"address": "registry.getStoryboard"
+		},
+		{
+			"method": "POST",
+			"path": "/github/complete",
+			"address": "registry.githubComplete"
+		},
+		{
+			"method": "GET",
+			"path": "/github/repositories/:owner/:name/directories",
+			"address": "registry.githubDirectories"
+		},
+		{
+			"method": "GET",
+			"path": "/github/manifest",
+			"address": "registry.githubManifest"
+		},
+		{
+			"method": "GET",
+			"path": "/github/repositories",
+			"address": "registry.githubRepositories"
+		},
+		{
+			"method": "POST",
+			"path": "/github/webhook",
+			"address": "registry.githubWebhook"
+		},
+		{
+			"method": "PATCH",
+			"path": "/connections/:id",
+			"address": "registry.labelConnection"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/declared",
+			"address": "registry.listDeclared"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/deploys",
+			"address": "registry.listDeploys"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/connections",
+			"address": "registry.listEnvironmentConnections"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments",
+			"address": "registry.listEnvironments"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/previews",
+			"address": "registry.listPreviews"
+		},
+		{
+			"method": "GET",
+			"path": "/projects",
+			"address": "registry.listProjects"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/secrets",
+			"address": "registry.listProjectSecrets"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/pulls",
+			"address": "registry.listPullRequests"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/secrets",
+			"address": "registry.listSecrets"
+		},
+		{
+			"method": "GET",
+			"path": "/secrets",
+			"address": "registry.listSharedSecrets"
+		},
+		{
+			"method": "GET",
+			"path": "/connections",
+			"address": "registry.listWorkspaceConnections"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/pulls/:number/merge",
+			"address": "registry.mergePullRequest"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/protect",
+			"address": "registry.protectEnvironment"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/environments/:environment/bindings",
+			"address": "registry.putBindings"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/config",
+			"address": "registry.putConfig"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/requirements",
+			"address": "registry.readRequirements"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/previews/reap",
+			"address": "registry.reapPreviews"
+		},
+		{
+			"method": "DELETE",
+			"path": "/projects/:project/environments/:environment/config",
+			"address": "registry.removeEnvironmentConfiguration"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/previews/:preview/remove",
+			"address": "registry.removePreview"
+		},
+		{
+			"method": "DELETE",
+			"path": "/projects/:project",
+			"address": "registry.removeProject"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/resource-jobs/:id/log",
+			"address": "registry.resourceJobLog"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/environments/:environment/resume",
+			"address": "registry.resumeDeploys"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/deploys/:id/retry",
+			"address": "registry.retryDeploy"
+		},
+		{
+			"method": "POST",
+			"path": "/projects/:project/deploys/:id/rollback",
+			"address": "registry.rollbackDeploy"
+		},
+		{
+			"method": "GET",
+			"path": "/projects/:project/environments/:environment/rollback",
+			"address": "registry.rollbackOptions"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/environments/:environment",
+			"address": "registry.saveEnvironment"
+		},
+		{
+			"method": "POST",
+			"path": "/internal/reconcile",
+			"address": "registry.scheduledSync"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/repository",
+			"address": "registry.setProjectRepository"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/secrets/:name",
+			"address": "registry.setProjectSecret"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/environments/:environment/secrets/:name",
+			"address": "registry.setSecret"
+		},
+		{
+			"method": "PUT",
+			"path": "/projects/:project/environments/:environment/services/:kind/:name",
+			"address": "registry.setServiceRunsOn"
+		},
+		{
+			"method": "PUT",
+			"path": "/secrets/:name",
+			"address": "registry.setSharedSecret"
+		},
+		{
+			"method": "POST",
+			"path": "/workspace/sync",
+			"address": "registry.syncWorkspace"
+		},
+		{
+			"method": "POST",
+			"path": "/connections/:id/teardown",
+			"address": "registry.teardownAws"
+		},
+		{
+			"method": "DELETE",
+			"path": "/projects/:project/secrets/:name",
+			"address": "registry.unsetProjectSecret"
+		},
+		{
+			"method": "DELETE",
+			"path": "/projects/:project/environments/:environment/secrets/:name",
+			"address": "registry.unsetSecret"
+		},
+		{
+			"method": "DELETE",
+			"path": "/secrets/:name",
+			"address": "registry.unsetSharedSecret"
+		},
+		{
+			"method": "POST",
+			"path": "/connections/:id/verify",
+			"address": "registry.verifyAws"
+		},
+		{
+			"method": "GET",
+			"path": "/workspace/aws",
+			"address": "registry.workspaceAws"
+		}
+	],
+	"layout": {
+		"kind": "monolith",
+		"runtimes": [
+			{
+				"name": "application",
+				"modules": [
+					"registry"
+				]
+			}
+		]
+	},
+	"fingerprint": "09668d5e646369ab8b878d265f1b1bdbfa201b447cf151791e71fcb90f7f100c"
+}

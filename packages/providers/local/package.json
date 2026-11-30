@@ -1,0 +1,16 @@
+{
+	"name": "@telos/provider-local",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"@electric-sql/pglite": "^0.3.0",
+		"telos": "workspace:*"
+	}
+}

@@ -1,0 +1,19 @@
+{
+	"name": "@examples/notes",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"telos": "telos"
+	},
+	"dependencies": {
+		"drizzle-orm": "^0.45.1",
+		"telos": "workspace:*"
+	},
+	"devDependencies": {
+		"@telos/cli": "workspace:*",
+		"@telos/provider-aws": "workspace:*",
+		"@telos/provider-local": "workspace:*",
+		"vitest": "^4.1.9"
+	}
+}
