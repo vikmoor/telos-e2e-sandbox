@@ -1,0 +1,248 @@
+{
+	"version": 1,
+	"application": "shop",
+	"modules": [
+		{
+			"name": "reports",
+			"endpoints": [
+				{
+					"name": "recordSalesSnapshot",
+					"address": "reports.recordSalesSnapshot",
+					"mode": "command",
+					"fingerprint": "8eb84b40c2c0ab50a717513e28dbdc82ace2f18088cf8afca71cb3587aef1360",
+					"http": {
+						"method": "POST",
+						"path": "/reports/sales/snapshots"
+					}
+				},
+				{
+					"name": "salesSummary",
+					"address": "reports.salesSummary",
+					"mode": "query",
+					"fingerprint": "5d4b8f6e69535509d700e5d29d52abc224c344a78c710448c162eada530857ef",
+					"http": {
+						"method": "GET",
+						"path": "/reports/sales"
+					}
+				}
+			],
+			"databases": [
+				"Reports"
+			],
+			"ports": [],
+			"repositories": [
+				"SalesSnapshots"
+			],
+			"readers": [],
+			"secrets": []
+		},
+		{
+			"name": "shop",
+			"endpoints": [
+				{
+					"name": "announceOrder",
+					"address": "shop.announceOrder",
+					"mode": "command",
+					"background": {
+						"maxAttempts": 8,
+						"mode": "required"
+					},
+					"fingerprint": "4ff4f518c4f384973357dd878a362207424e0b9a7c3de8563a8a9d7996574ab4"
+				},
+				{
+					"name": "cancelOrder",
+					"address": "shop.cancelOrder",
+					"mode": "command",
+					"fingerprint": "02d4e072d5259de2e4f7aa9cb981807af52126d83745fd62264526bf4507cdcd",
+					"http": {
+						"method": "POST",
+						"path": "/orders/:id/cancel"
+					}
+				},
+				{
+					"name": "createProduct",
+					"address": "shop.createProduct",
+					"mode": "command",
+					"fingerprint": "77fdc6167624a65d10f6fcb2fb52cea28c925ee0db58c05fcfd757fea6f0a891",
+					"http": {
+						"method": "POST",
+						"path": "/products"
+					}
+				},
+				{
+					"name": "getOrder",
+					"address": "shop.getOrder",
+					"mode": "query",
+					"fingerprint": "efdfbe6bb361c956262961fef2edbe8e224733c80a4994f285a6bf0080ffc2d2",
+					"http": {
+						"method": "GET",
+						"path": "/orders/:id"
+					}
+				},
+				{
+					"name": "listOrders",
+					"address": "shop.listOrders",
+					"mode": "query",
+					"fingerprint": "32561f69cb10cc3829e8beda2f06351bbead0b2454925e1b40986b1fb06b053f",
+					"http": {
+						"method": "GET",
+						"path": "/orders"
+					}
+				},
+				{
+					"name": "listProducts",
+					"address": "shop.listProducts",
+					"mode": "query",
+					"fingerprint": "3fcd70f292a998049229eff39519127f12e9707f97150c7a52e76f49f5e13caa",
+					"http": {
+						"method": "GET",
+						"path": "/products"
+					}
+				},
+				{
+					"name": "placeOrder",
+					"address": "shop.placeOrder",
+					"mode": "command",
+					"fingerprint": "e8f73cfa1755f3b9134f07f486f06e58931abe2f0d8648ad3873ddeee063c3a3",
+					"http": {
+						"method": "POST",
+						"path": "/orders"
+					}
+				},
+				{
+					"name": "restock",
+					"address": "shop.restock",
+					"mode": "command",
+					"background": {
+						"maxAttempts": 5
+					},
+					"fingerprint": "ff7a3547cc16c1b28e1abca78971f7a8ae22f1eb411a4ecc897ff47178caa4e1",
+					"http": {
+						"method": "POST",
+						"path": "/products/:id/restock"
+					}
+				}
+			],
+			"databases": [
+				"Shop"
+			],
+			"ports": [
+				"Notifications"
+			],
+			"repositories": [
+				"Orders",
+				"Products"
+			],
+			"readers": [
+				"ListOrders",
+				"ListProducts"
+			],
+			"secrets": [
+				"ShopWebhookUrl"
+			]
+		}
+	],
+	"databases": [
+		{
+			"name": "Reports",
+			"module": "reports",
+			"migrations": [
+				"0000_initial.sql"
+			],
+			"fingerprint": "0ed52df24d366ca6080b4dff0443b668224f1fce9c0c1037a01a0cb8f49e5a21"
+		},
+		{
+			"name": "Shop",
+			"module": "shop",
+			"migrations": [
+				"0000_initial.sql",
+				"0001_business_requests.sql",
+				"0002_framework_idempotency.sql",
+				"0003_framework_outbox.sql"
+			],
+			"fingerprint": "13e9b8d3a0c2590674da825b1dcf0579cb3249124e1da996ba548c56276b3598"
+		},
+		{
+			"name": "TelosJobs",
+			"migrations": [
+				"0000_jobs.sql"
+			],
+			"fingerprint": "55007081fccba7d45e0adbc715cb4610aced754752f31837013f26f161f3de46"
+		}
+	],
+	"ports": [
+		{
+			"name": "Notifications",
+			"module": "shop"
+		}
+	],
+	"secrets": [
+		"ShopWebhookUrl"
+	],
+	"webApps": [
+		{
+			"name": "Shop",
+			"api": "/api"
+		}
+	],
+	"routes": [
+		{
+			"method": "POST",
+			"path": "/reports/sales/snapshots",
+			"address": "reports.recordSalesSnapshot"
+		},
+		{
+			"method": "GET",
+			"path": "/reports/sales",
+			"address": "reports.salesSummary"
+		},
+		{
+			"method": "POST",
+			"path": "/orders/:id/cancel",
+			"address": "shop.cancelOrder"
+		},
+		{
+			"method": "POST",
+			"path": "/products",
+			"address": "shop.createProduct"
+		},
+		{
+			"method": "GET",
+			"path": "/orders/:id",
+			"address": "shop.getOrder"
+		},
+		{
+			"method": "GET",
+			"path": "/orders",
+			"address": "shop.listOrders"
+		},
+		{
+			"method": "GET",
+			"path": "/products",
+			"address": "shop.listProducts"
+		},
+		{
+			"method": "POST",
+			"path": "/orders",
+			"address": "shop.placeOrder"
+		},
+		{
+			"method": "POST",
+			"path": "/products/:id/restock",
+			"address": "shop.restock"
+		}
+	],
+	"layout": {
+		"kind": "monolith",
+		"runtimes": [
+			{
+				"name": "application",
+				"modules": [
+					"reports",
+					"shop"
+				]
+			}
+		]
+	},
+	"fingerprint": "b543c5e19429fcaf7407cbac8aa8c411704091e76be2611ea917414327372f6a"
+}

@@ -1,0 +1,38 @@
+{
+	"name": "@telos-cloud/console",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"demo": "TELOS_CONSOLE_DEMO=1 TELOS_DEV_HOST=0.0.0.0 bun ../../packages/cli/src/bin/telos.ts dev",
+		"telos": "telos",
+		"local:deploy": "TELOS_LOCAL_PORT=4100 telos deploy --env local",
+		"local:serve": "TELOS_LOCAL_PORT=4100 telos serve --env local",
+		"deploy:dev": "bun scripts/deploy.ts --env dev",
+		"deploy:prod": "bun scripts/deploy.ts --env production",
+		"seed:dev": "bun scripts/seed-dev.ts"
+	},
+	"dependencies": {
+		"@aws-sdk/client-cloudformation": "^3.900.0",
+		"@aws-sdk/client-cloudwatch-logs": "^3.900.0",
+		"@aws-sdk/client-codebuild": "^3.900.0",
+		"@aws-sdk/client-iam": "^3.900.0",
+		"@aws-sdk/client-kms": "^3.900.0",
+		"@aws-sdk/client-s3": "^3.900.0",
+		"@aws-sdk/client-sts": "^3.900.0",
+		"@aws-sdk/s3-request-presigner": "^3.900.0",
+		"@telos/compiler": "workspace:*",
+		"@telos/control-plane": "workspace:*",
+		"@telos/provider-aws": "workspace:*",
+		"@telos/provider-neon": "workspace:*",
+		"better-auth": "^1.7.28",
+		"drizzle-orm": "0.45.2",
+		"telos": "workspace:*"
+	},
+	"devDependencies": {
+		"@electric-sql/pglite": "^0.3.0",
+		"@telos/cli": "workspace:*",
+		"@telos/provider-local": "workspace:*",
+		"vitest": "^4.1.9"
+	}
+}

@@ -1,0 +1,31 @@
+{
+	"name": "telos-monorepo",
+	"private": true,
+	"type": "module",
+	"packageManager": "bun@1.4.2",
+	"workspaces": [
+		"packages/*",
+		"examples/*",
+		"examples/*/web",
+		"packages/providers/*",
+		"packages/providers/*/sdk/*",
+		"cloud/*",
+		"cloud/*/web"
+	],
+	"scripts": {
+		"check": "bun run check:biome && bun run check:types",
+		"check:biome": "biome check .",
+		"check:types": "bun run gen:examples && for p in packages/telos packages/compiler packages/control-plane packages/providers/local packages/providers/aws packages/providers/neon packages/providers/cloudflare packages/cli examples/notes examples/shop examples/shop/web cloud/console cloud/console/web; do echo \"tsc: $p\"; bun x tsc -p $p/tsconfig.json --noEmit || exit 1; done",
+		"format": "biome check --write .",
+		"test": "vitest run --passWithNoTests",
+		"gen:examples": "for e in examples/notes examples/shop cloud/console; do (cd $e && bun telos gen) || exit 1; done",
+		"gen:neon-sdk": "cd packages/providers/neon && rm -rf sdk && ~/.telos/tools/pulumi/$(node -p \"require('@pulumi/pulumi/package.json').version\")/bin/pulumi package gen-sdk terraform-provider kislerdm/neon 0.13.0 --language nodejs --out sdk && echo 'now restore sdk/nodejs/package.json edits (name, main, types) and run: bun install && bun run --cwd packages/providers/neon/sdk/nodejs build'"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.2.4",
+		"@types/bun": "^1.3.14",
+		"@types/node": "^22.0.0",
+		"typescript": "^5.9.3",
+		"vitest": "^4.1.9"
+	}
+}

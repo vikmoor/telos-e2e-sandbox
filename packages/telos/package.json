@@ -1,0 +1,67 @@
+{
+	"name": "telos",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		"./support": "./src/support/index.ts",
+		"./clock": "./src/clock/index.ts",
+		"./app": "./src/app/index.ts",
+		"./module": "./src/module/index.ts",
+		"./api": "./src/api/index.ts",
+		"./browser": "./src/browser/index.ts",
+		"./web": "./src/web/index.ts",
+		"./platform": "./src/platform/index.ts",
+		"./platform/targets": "./src/platform/targets.ts",
+		"./platform/placement": "./src/platform/placement.ts",
+		"./platform/providers": "./src/platform/providers.ts",
+		"./platform/fixtures": "./src/platform/fixtures.ts",
+		"./vite": "./src/vite/index.ts",
+		"./database": "./src/database/index.ts",
+		"./repository": "./src/repository/index.ts",
+		"./port": "./src/port/index.ts",
+		"./secret": "./src/secret/index.ts",
+		"./request": "./src/request/index.ts",
+		"./testing": "./src/testing/index.ts",
+		"./internal/wire": "./src/internal/wire/index.ts",
+		"./internal/runtime": "./src/internal/runtime/index.ts",
+		"./internal/storyboard": "./src/internal/runtime/storyboard.ts",
+		"./internal/http": "./src/internal/http/index.ts",
+		"./internal/host": "./src/internal/host/index.ts",
+		"./internal/deployed": "./src/internal/host/deployed.ts",
+		"./internal/secrets": "./src/secret/local-store.ts",
+		"./jobs": "./src/jobs/index.ts",
+		"./internal/jobs-schema": "./src/jobs/schema.ts",
+		"./internal/invoke": "./src/internal/runtime/invoke.ts",
+		"./internal/control": "./src/internal/runtime/control.ts",
+		"./internal/control-socket": "./src/internal/host/control-socket.ts",
+		"./reader": "./src/reader/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"@electric-sql/pglite": "^0.3.0",
+		"drizzle-orm": "^0.45.1",
+		"pg": "^8.23.0",
+		"pino": "^10.3.1"
+	},
+	"peerDependencies": {
+		"@pulumi/pulumi": ">=3.262.0",
+		"hono": ">=4.6.0",
+		"vitest": ">=4.0.0"
+	},
+	"devDependencies": {
+		"@pulumi/pulumi": "^3.262.0",
+		"@types/pg": "^8.23.1",
+		"hono": "^4.6.0"
+	},
+	"peerDependenciesMeta": {
+		"vitest": {
+			"optional": true
+		},
+		"@pulumi/pulumi": {
+			"optional": true
+		}
+	}
+}

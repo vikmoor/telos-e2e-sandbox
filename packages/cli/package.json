@@ -1,0 +1,26 @@
+{
+	"name": "@telos/cli",
+	"version": "0.0.1",
+	"type": "module",
+	"bin": {
+		"telos": "./src/bin/telos.ts"
+	},
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"@clack/prompts": "^0.11.0",
+		"@electric-sql/pglite": "^0.3.0",
+		"@telos/compiler": "workspace:*",
+		"@telos/control-plane": "workspace:*",
+		"@telos/provider-aws": "workspace:*",
+		"@telos/provider-neon": "workspace:*",
+		"drizzle-kit": "^0.31.9",
+		"telos": "workspace:*",
+		"vitest": "^4.1.9"
+	}
+}

@@ -1,0 +1,2169 @@
+/* The environment canvas: cards on a dotted surface, with the console's own controls drawn over it. */
+
+.canvas,
+.canvas-state {
+	position: relative;
+	height: 100%;
+	min-height: 24rem;
+	overflow: hidden;
+	background: var(--canvas-bg);
+}
+
+.canvas[data-embedded],
+.canvas-state[data-embedded] {
+	height: 34rem;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+}
+
+.canvas-state {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 0.75rem;
+}
+
+.canvas:focus {
+	outline: none;
+}
+
+.canvas .react-flow {
+	background: transparent;
+}
+
+/* Until the first fit, the cards are not where they will be: show nothing rather than a jump. */
+.canvas:not([data-fitted]) .react-flow__viewport {
+	visibility: hidden;
+}
+
+/* React Flow's own credit, kept, small and quiet in the bottom-right corner; beside an open drawer, not under it. */
+.canvas .canvas-attribution {
+	position: absolute;
+	right: 0.35rem;
+	bottom: 0.2rem;
+	z-index: 4;
+	padding: 0 0.35rem;
+	background: transparent;
+	font-size: 0.62rem;
+	opacity: 0.55;
+}
+
+.canvas .canvas-attribution a {
+	color: var(--muted);
+	text-decoration: none;
+}
+
+.canvas:has(.canvas-drawer) .canvas-attribution {
+	right: calc(min(38rem, 100% - 1.5rem) + 0.35rem);
+}
+
+.canvas .react-flow__pane.draggable {
+	cursor: grab;
+}
+
+.canvas .react-flow__pane.dragging {
+	cursor: grabbing;
+}
+
+/*
+ * The shelf the bar of changes stands on: the canvas fades out just above it, so a card cut by the
+ * bottom of the view is cut there, never shown in pieces under the bar. Only while the bar shows.
+ */
+.canvas-shelf {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	z-index: 5;
+	display: none;
+	height: 4.9rem;
+	background: linear-gradient(to bottom, transparent, var(--canvas-bg) 1.1rem);
+	pointer-events: none;
+}
+
+/* A phone's band along the top, under the summary's pill and Add: a card panned up goes under it
+   rather than under Add, so Add never sits over a card's ⋯. */
+.canvas-shelf-top {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	z-index: 5;
+	display: none;
+	height: 3.4rem;
+	background: linear-gradient(to top, transparent, var(--canvas-bg) 0.6rem);
+	pointer-events: none;
+}
+
+/* Only under a bar that shows: a wide screen's bar with nothing but a reason in it is not drawn. */
+.canvas:has(.canvas-pending:not([data-blocker-only]) .canvas-pending-bar) > .canvas-shelf {
+	display: block;
+}
+
+/* Cards */
+/*
+ * Cards that are not dragged (a phone's, a touch screen's) still take taps and presses: React Flow
+ * leaves such a node to pointer events only when it is draggable or selectable. A swipe from one
+ * still reaches the canvas underneath, which pans.
+ */
+.canvas[data-fixed] .react-flow__node {
+	pointer-events: all !important;
+}
+
+.canvas-card {
+	position: relative;
+	width: 264px;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	box-shadow: var(--shadow);
+	color: var(--fg);
+	transition:
+		border-color 0.12s,
+		box-shadow 0.12s,
+		opacity 0.12s;
+}
+
+.canvas-card:hover {
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--line-2));
+}
+
+.canvas-card[data-change] {
+	border-color: color-mix(in srgb, var(--accent) 60%, var(--line-2));
+	background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.canvas-card[data-change="New"] {
+	border-color: color-mix(in srgb, var(--ok) 65%, var(--line-2));
+	background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+}
+
+.canvas-card[data-change="Edited"] {
+	border-color: color-mix(in srgb, var(--warn) 65%, var(--line-2));
+	background: color-mix(in srgb, var(--warn) 7%, var(--surface));
+}
+
+.canvas-card[data-change="Leaving"] {
+	border-color: color-mix(in srgb, var(--warn) 60%, var(--line-2));
+	background: color-mix(in srgb, var(--warn) 7%, var(--surface));
+}
+
+.canvas-card[data-dimmed] {
+	opacity: 0.52;
+}
+
+.canvas-card[data-dimmed]:hover {
+	opacity: 0.95;
+}
+
+.canvas-card[data-tone="bad"] {
+	border-color: color-mix(in srgb, var(--bad) 45%, var(--line-2));
+}
+
+.canvas-card[data-kind="name"] {
+	border-style: dashed;
+	background: color-mix(in srgb, var(--surface) 65%, transparent);
+	box-shadow: none;
+}
+
+.canvas-card[data-selected] {
+	border-color: var(--accent);
+	box-shadow:
+		0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+		var(--shadow);
+}
+
+.canvas-card-open {
+	display: grid;
+	gap: 0.85rem;
+	width: 100%;
+	padding: 0.9rem 2.4rem 0.85rem 0.95rem;
+	border: 0;
+	border-radius: 12px;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+/*
+ * The card's one button reaches over the whole card, footer and all: a click or tap anywhere on it
+ * opens it. The card's own controls (its ⋯, a link to a deploy's log, the bind handle) sit above.
+ */
+.canvas-card-open::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	border-radius: 12px;
+}
+
+/* What the button shows stays above its reach, so a status's or badge's title still shows on hover. */
+.canvas-card-open > * {
+	position: relative;
+	z-index: 2;
+}
+
+.canvas-card-more,
+.canvas-card-progress,
+.canvas-card-log,
+.canvas .canvas-card .canvas-handle-out {
+	z-index: 2;
+}
+
+.canvas-card-log {
+	position: relative;
+}
+
+/* Focus rings the whole card, footer and all, not only the part that is a button. */
+.canvas-card-open:focus-visible {
+	outline: none;
+}
+
+.canvas-card:has(.canvas-card-open:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
+}
+
+.canvas-card-head {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+	min-width: 0;
+}
+
+.canvas-card .provider-icon,
+.canvas-drawer-icon .provider-icon {
+	width: 32px;
+	height: 32px;
+	flex: none;
+	border-radius: 8px;
+}
+
+.canvas-card .provider-icon img,
+.canvas-drawer-icon .provider-icon img {
+	width: 20px;
+	height: 20px;
+}
+
+.canvas-card-title {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+}
+
+.canvas-card-name {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	min-width: 0;
+}
+
+.canvas-card-name strong,
+.canvas-card-detail {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-card-name strong {
+	font-size: 0.95rem;
+	font-weight: 600;
+}
+
+.canvas-card-detail {
+	color: var(--muted);
+	font-size: 0.78rem;
+}
+
+.canvas-card-status {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	color: var(--fg-2);
+	font-size: 0.82rem;
+}
+
+/* A deploy's progress, said in place of the card's own status, with the way to its log beside. */
+.canvas-card-status[data-progress="failed"] {
+	color: var(--bad);
+}
+
+/* Level with the status row: the card's padding, its head (name and detail), and the gap below it. */
+.canvas-card-progress {
+	position: absolute;
+	top: 65px;
+	right: 0.95rem;
+	padding: 0 0.45rem;
+	border-radius: 999px;
+	color: var(--accent);
+	font-size: 0.76rem;
+	line-height: 20px;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.canvas-card-progress:hover,
+.canvas-card-progress:focus-visible {
+	background: var(--accent-soft);
+	text-decoration: underline;
+}
+
+/* A failed deploy, noted quietly in the footer's place under a status that is still true. */
+.canvas-card-footer.canvas-card-failed {
+	color: var(--muted);
+}
+
+.canvas-card-log {
+	color: inherit;
+	text-decoration: none;
+}
+
+.canvas-card-log:hover,
+.canvas-card-log:focus-visible {
+	color: var(--fg-2);
+	text-decoration: underline;
+}
+
+/* Why a database's queued job waits, on its status line: the whole reason in its title. */
+.canvas-card-wait {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-card-kind {
+	margin-left: auto;
+	padding: 0.05rem 0.45rem;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	color: var(--fg-2);
+	font-size: 0.74rem;
+	white-space: nowrap;
+}
+
+.canvas-card-badge {
+	flex: none;
+	padding: 0.05rem 0.4rem;
+	border-radius: 5px;
+	background: var(--accent-soft);
+	color: var(--fg);
+	font-size: 0.7rem;
+	font-weight: 600;
+}
+
+.canvas-card[data-change="Leaving"] .canvas-card-badge,
+.canvas-card-badge[data-change="Leaving"] {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+
+.canvas-card-footer {
+	display: block;
+	overflow: hidden;
+	padding: 0.45rem 0.95rem;
+	border-top: 1px solid var(--line);
+	border-radius: 0 0 12px 12px;
+	background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+	color: var(--muted);
+	font-size: 0.75rem;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-card-more {
+	position: absolute;
+	top: 0.55rem;
+	right: 0.45rem;
+	display: grid;
+	place-items: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted);
+	cursor: pointer;
+	opacity: 0;
+}
+
+.canvas-card:hover .canvas-card-more,
+.canvas-card:focus-within .canvas-card-more,
+.canvas-card[data-selected] .canvas-card-more {
+	opacity: 1;
+}
+
+.canvas-card-more:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+
+@media (hover: none) {
+	.canvas-card-more {
+		opacity: 1;
+	}
+}
+
+.canvas-status-icon {
+	display: inline-grid;
+	color: var(--muted);
+}
+
+.canvas-status-icon.ok {
+	color: var(--ok);
+}
+
+.canvas-status-icon.warn {
+	color: var(--warn);
+}
+
+.canvas-status-icon.bad {
+	color: var(--bad);
+}
+
+.canvas-status-icon.accent {
+	color: var(--accent);
+}
+
+.canvas-status-icon.working svg {
+	animation: canvas-spin 1s linear infinite;
+}
+
+@keyframes canvas-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+/*
+ * Handles. A runtime's right edge, shown when the card is hovered or
+ * focused, is where a line is drawn from. A database's left edge is where
+ * lines arrive; while one is drawn, the whole database card takes it.
+ */
+.canvas .canvas-handle {
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	border: 2px solid var(--surface);
+	background: var(--accent);
+	opacity: 0;
+	transition:
+		opacity 0.12s,
+		transform 0.12s;
+}
+
+/*
+ * Level with the middle of a card's head and status, at the same height on every card, so a line
+ * between two cards in a row runs straight whatever their footers or wrapped words make their heights.
+ */
+.canvas .canvas-handle-in.react-flow__handle-left,
+.canvas .canvas-handle-in.react-flow__handle-right,
+.canvas .canvas-handle-out.react-flow__handle-right {
+	top: 56px;
+}
+
+/* Centred on the card's edge, so lines meet the card itself. */
+.canvas .canvas-handle-in {
+	width: 2px;
+	min-width: 0;
+	height: 2px;
+	min-height: 0;
+	pointer-events: none;
+}
+
+.canvas .canvas-handle-in.react-flow__handle-left {
+	left: 0;
+}
+
+.canvas .canvas-handle-in.react-flow__handle-top {
+	top: 0;
+}
+
+.canvas .canvas-handle-out.react-flow__handle-right {
+	right: 0;
+}
+
+.canvas .canvas-handle-out.react-flow__handle-bottom {
+	bottom: 0;
+}
+
+.canvas .canvas-handle-out {
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* A larger target than it looks. */
+.canvas .canvas-handle-out::before {
+	content: "";
+	position: absolute;
+	inset: -9px;
+	border-radius: 50%;
+}
+
+.canvas-card:hover .canvas-handle-out.connectablestart,
+.canvas-card:focus-within .canvas-handle-out.connectablestart,
+.canvas .canvas-handle-out.connectingfrom {
+	opacity: 1;
+}
+
+.canvas .canvas-handle-out.connectablestart {
+	cursor: crosshair;
+}
+
+.canvas .canvas-handle-out.react-flow__handle-right.connectablestart:hover {
+	transform: translate(50%, -50%) scale(1.2);
+}
+
+/* Without hover (a touch screen), a runtime's handle always shows where a line starts. */
+@media (hover: none) {
+	.canvas .canvas-handle-out.connectablestart {
+		opacity: 1;
+	}
+}
+
+.canvas-handle-tip {
+	position: absolute;
+	top: 50%;
+	left: calc(100% + 10px);
+	padding: 0.15rem 0.45rem;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+	box-shadow: var(--shadow);
+	color: var(--fg-2);
+	font-size: 0.72rem;
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+	transform: translateY(-50%);
+	transition: opacity 0.12s;
+}
+
+.canvas-handle-out:hover .canvas-handle-tip {
+	opacity: 1;
+}
+
+.canvas .canvas-handle-out.connectingfrom .canvas-handle-tip {
+	opacity: 0;
+}
+
+/* The whole of a database card, as a place to let a line go: only while one is drawn. */
+.canvas .canvas-drop {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	width: auto;
+	height: auto;
+	min-width: 0;
+	min-height: 0;
+	border: 0;
+	border-radius: 12px;
+	background: transparent;
+	transform: none;
+	pointer-events: none;
+}
+
+.canvas .react-flow__node:has(.canvas-card[data-drop]) .canvas-drop {
+	pointer-events: all;
+}
+
+.canvas-card[data-drop="valid"] {
+	border-color: var(--accent);
+	box-shadow:
+		0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent),
+		var(--shadow);
+}
+
+.canvas-card[data-drop="valid"]:hover {
+	background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+	box-shadow:
+		0 0 0 5px color-mix(in srgb, var(--accent) 30%, transparent),
+		var(--shadow);
+}
+
+.canvas-card[data-drop="refused"],
+.canvas-card[data-drop="none"] {
+	opacity: 0.5;
+}
+
+.canvas-card[data-drop="refused"] .canvas-drop {
+	cursor: not-allowed;
+}
+
+.canvas-card[data-drop="refused"]:hover {
+	opacity: 0.85;
+	border-color: color-mix(in srgb, var(--bad) 50%, var(--line-2));
+}
+
+/* Why a card will not take a line, over its footer, while the line hovers it. */
+.canvas-card-refusal {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	z-index: 4;
+	padding: 0.4rem 0.95rem;
+	border-top: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
+	border-radius: 0 0 12px 12px;
+	background: color-mix(in srgb, var(--bad) 8%, var(--surface));
+	color: var(--bad);
+	font-size: 0.75rem;
+	line-height: 1.35;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.canvas-card[data-drop="refused"]:hover .canvas-card-refusal {
+	opacity: 1;
+}
+
+/* While a change of bindings is saved, nothing else can draw or remove a line. */
+.canvas[data-busy] .canvas-handle-out {
+	opacity: 0 !important;
+}
+
+/* Lines */
+.canvas .canvas-edge {
+	stroke: var(--canvas-edge);
+	stroke-width: 1.6;
+}
+
+.canvas .canvas-edge.saving {
+	stroke: var(--accent);
+	stroke-width: 2;
+	stroke-dasharray: 6 5;
+	animation: canvas-dash 0.6s linear infinite;
+}
+
+@keyframes canvas-dash {
+	to {
+		stroke-dashoffset: -11;
+	}
+}
+
+.canvas .canvas-edge.pending {
+	stroke: var(--accent);
+	stroke-dasharray: 6 5;
+}
+
+.canvas .canvas-edge.missing {
+	stroke: var(--warn);
+	stroke-dasharray: 3 4;
+}
+
+.canvas-edge-label {
+	position: absolute;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.15rem;
+	padding: 0.1rem 0.15rem 0.1rem 0.5rem;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	background: var(--surface);
+	color: var(--fg-2);
+	font-size: 0.72rem;
+	pointer-events: all;
+}
+
+.canvas-edge-unbind {
+	display: grid;
+	place-items: center;
+	width: 1.2rem;
+	height: 1.2rem;
+	padding: 0;
+	border: 0;
+	border-radius: 999px;
+	background: none;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+/* Small to see, at least 28 px to hit on screen at any zoom (`--canvas-zoom`, set by the canvas). */
+.canvas-edge-unbind {
+	position: relative;
+	flex: none;
+}
+
+.canvas-edge-unbind::before {
+	content: "";
+	position: absolute;
+	inset: min(-6px, calc(0.6rem - 14px / var(--canvas-zoom, 1)));
+	border-radius: 999px;
+}
+
+.canvas-edge-unbind .canvas-icon {
+	width: 11px;
+	height: 11px;
+}
+
+.canvas-edge-unbind:hover:not(:disabled) {
+	background: var(--bad-soft);
+	color: var(--bad);
+}
+
+.canvas-edge-unbind:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.canvas-edge-label[data-state="saving"] {
+	border-color: var(--accent);
+}
+
+/* A label's × shows only on the line pointed at (or reached with Tab): one line, one place to unbind it. */
+.canvas-edge-label:not([data-emphasis="lit"]):not(:focus-within) {
+	padding-right: 0.5rem;
+}
+
+.canvas-edge-label:not([data-emphasis="lit"]):not(:focus-within) .canvas-edge-unbind {
+	width: 0;
+	overflow: hidden;
+	opacity: 0;
+}
+
+/* A line pointed at stands out with its two cards; the rest fade. An open card's lines stand out too. */
+.canvas .canvas-edge.lit {
+	stroke: var(--accent);
+	stroke-width: 2.4;
+}
+
+.canvas .canvas-edge.dim {
+	opacity: 0.25;
+}
+
+.canvas-edge-label[data-emphasis="lit"] {
+	z-index: 1;
+	border-color: var(--accent);
+	color: var(--fg);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.canvas-edge-label[data-emphasis="dim"] {
+	opacity: 0.35;
+}
+
+.canvas-card[data-emphasis="dim"] {
+	opacity: 0.45;
+}
+
+.canvas-card[data-emphasis="lit"] {
+	border-color: color-mix(in srgb, var(--accent) 60%, var(--line-2));
+}
+
+.canvas .canvas-edge,
+.canvas-edge-label {
+	transition: opacity 0.12s;
+}
+
+/* What floats over the surface */
+/* The corner: the release summary, and under it a short line per thing that needs attention. Details live in the environment's drawer. */
+.canvas-corner {
+	position: absolute;
+	top: 0.9rem;
+	left: 0.9rem;
+	z-index: 5;
+	display: grid;
+	justify-items: start;
+	gap: 0.4rem;
+	width: min(21rem, calc(100% - 9rem));
+	pointer-events: none;
+}
+
+.canvas-corner-notices {
+	display: grid;
+	justify-items: start;
+	gap: 0.3rem;
+	max-width: 100%;
+}
+
+.canvas-corner-notices:empty {
+	display: none;
+}
+
+.canvas-corner-notice {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	max-width: 100%;
+	margin: 0;
+	padding: 0.3rem 0.6rem;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	background: var(--surface);
+	box-shadow: var(--shadow);
+	color: var(--fg-2);
+	font-size: 0.8rem;
+	line-height: 1.3;
+}
+
+.canvas-corner-notice > span:last-child {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-corner-notice[data-tone="bad"] {
+	border-color: color-mix(in srgb, var(--bad) 40%, var(--line-2));
+}
+
+.canvas-corner-notice[data-tone="warn"] {
+	border-color: color-mix(in srgb, var(--warn) 40%, var(--line-2));
+}
+
+.canvas-corner-notice .link-button,
+.canvas-corner-notice a {
+	font-size: inherit;
+}
+
+.canvas-dot.bad {
+	background: var(--bad);
+}
+
+.canvas-dot.warn {
+	background: var(--warn);
+}
+
+.canvas-notice-dismiss {
+	display: inline-grid;
+	place-items: center;
+	margin-left: 0.25rem;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted);
+	vertical-align: middle;
+	cursor: pointer;
+}
+
+.canvas-notice-dismiss .canvas-icon {
+	width: 12px;
+	height: 12px;
+}
+
+/* A page's longer notice (a rollback) keeps to its first line here. */
+.canvas-corner-notices > .workspace-notice {
+	margin: 0;
+	padding: 0.45rem 0.7rem;
+	box-shadow: var(--shadow);
+	font-size: 0.8rem;
+}
+
+.canvas-corner-notices > .workspace-notice p {
+	display: none;
+}
+
+.canvas-corner > * {
+	pointer-events: auto;
+}
+
+.canvas-summary {
+	display: grid;
+	gap: 0.4rem;
+	max-width: 100%;
+	padding: 0.65rem 0.85rem;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--surface) 94%, transparent);
+	box-shadow: var(--shadow);
+	color: var(--fg);
+	font: inherit;
+	font-size: 0.85rem;
+	text-align: left;
+	cursor: pointer;
+	backdrop-filter: blur(6px);
+}
+
+/* With a card under it (the canvas moved so), the summary folds to one compact pill, out of the
+   card's way: whole again while pointed at or focused, and a tap or click opens its drawer. */
+.canvas[data-covered] .canvas-corner:not(:hover, :focus-within) {
+	width: auto;
+}
+
+.canvas[data-covered] .canvas-corner:not(:hover, :focus-within) .canvas-summary {
+	padding: 0.2rem 0.6rem;
+	border-radius: 999px;
+	font-size: 0.76rem;
+}
+
+/* Folded, the pill says the most important thing now, in its tone; the whole summary says why. */
+.canvas-summary-fold {
+	display: none;
+	align-items: center;
+	gap: 0.4rem;
+	white-space: nowrap;
+}
+
+.canvas[data-covered] .canvas-corner:not(:hover, :focus-within) .canvas-summary-fold {
+	display: flex;
+}
+
+.canvas-summary-fold[data-tone="bad"] {
+	color: var(--bad);
+}
+
+.canvas-summary-fold[data-tone="warn"] {
+	color: var(--warn);
+}
+
+.canvas-summary-fold[data-tone="accent"] {
+	color: var(--accent);
+}
+
+.canvas[data-covered] .canvas-corner:not(:hover, :focus-within) :is(
+		.canvas-summary-line,
+		.canvas-summary-more
+	),
+.canvas[data-covered] .canvas-corner:not(:hover, :focus-within) .canvas-corner-notices {
+	display: none;
+}
+
+.canvas-summary:hover {
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--line-2));
+}
+
+.canvas-summary-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem;
+}
+
+/* What a deploy waits for: one line at most, whole in its title and the environment's drawer. */
+.canvas-summary-detail {
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-summary-more {
+	color: var(--accent);
+	font-size: 0.78rem;
+}
+
+.canvas-dot {
+	width: 8px;
+	height: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--muted);
+}
+
+.canvas-dot.ok {
+	background: var(--ok);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+
+.canvas-dot.accent {
+	background: var(--accent);
+}
+
+
+/* Add */
+.canvas-add {
+	position: absolute;
+	top: 0.9rem;
+	right: 0.9rem;
+	z-index: 6;
+}
+
+.canvas-add-button {
+	box-shadow: var(--shadow);
+}
+
+.canvas-add-button kbd,
+.canvas-add kbd {
+	margin-left: 0.25rem;
+	padding: 0 0.3rem;
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	color: var(--muted);
+	font-family: var(--font);
+	font-size: 0.72rem;
+}
+
+.canvas-add-panel {
+	position: absolute;
+	top: calc(100% + 0.4rem);
+	right: 0;
+	width: min(21rem, calc(100vw - 2rem));
+	overflow: hidden;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	box-shadow: 0 16px 40px #0003;
+}
+
+.canvas-add-search {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.6rem 0.8rem;
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+}
+
+.canvas-add-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: none;
+	outline: none;
+	color: var(--fg);
+}
+
+.canvas-add-list {
+	margin: 0;
+	padding: 0.35rem;
+	list-style: none;
+}
+
+.canvas-add-list [role="option"] {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+	padding: 0.55rem 0.6rem;
+	border-radius: 8px;
+	cursor: pointer;
+}
+
+.canvas-add-list [role="option"] > span:last-child {
+	display: grid;
+}
+
+.canvas-add-list [data-active] {
+	background: var(--surface-2);
+}
+
+.canvas-add-list [data-suggested] .canvas-add-icon {
+	border-style: dashed;
+	color: var(--warn);
+}
+
+.canvas-add-list [data-divider] {
+	margin-top: 0.35rem;
+	box-shadow: 0 -0.2rem 0 -0.15rem var(--line);
+}
+
+.canvas-add-reason {
+	display: grid;
+	gap: 0.6rem;
+	padding: 0.85rem 0.95rem;
+	color: var(--fg-2);
+}
+
+.canvas-add-reason:focus {
+	outline: none;
+}
+
+.canvas-add-icon {
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border: 1px solid var(--line-2);
+	border-radius: 8px;
+	color: var(--accent);
+}
+
+.canvas-add-note {
+	padding: 0.6rem 0.9rem;
+	border-top: 1px solid var(--line);
+	line-height: 1.45;
+}
+
+.canvas-add-list .canvas-add-note,
+.canvas-add-panel > .canvas-add-note:first-child {
+	border-top: 0;
+}
+
+/* Controls and menus */
+.canvas-controls {
+	position: absolute;
+	bottom: 0.9rem;
+	left: 0.9rem;
+	z-index: 5;
+	display: grid;
+	gap: 0.4rem;
+}
+
+.canvas-control-group {
+	display: grid;
+	overflow: hidden;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: var(--shadow);
+}
+
+.canvas-control-group + .canvas-control-group {
+	margin-top: 0.1rem;
+}
+
+.canvas-icon-button {
+	display: grid;
+	place-items: center;
+	width: 2.1rem;
+	height: 2.1rem;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: none;
+	color: var(--fg-2);
+	cursor: pointer;
+}
+
+.canvas-icon-button:hover:not(:disabled) {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+
+.canvas-icon-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.canvas-icon-button:focus-visible {
+	outline-offset: -2px;
+}
+
+.canvas-menu {
+	position: fixed;
+	z-index: 40;
+	min-width: 13rem;
+	padding: 0.3rem;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: 0 16px 40px #0003;
+}
+
+.canvas-menu button {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	width: 100%;
+	padding: 0.45rem 0.6rem;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg);
+	font-size: 0.88rem;
+	text-align: left;
+	cursor: pointer;
+}
+
+.canvas-menu button:hover,
+.canvas-menu button:focus-visible {
+	background: var(--surface-2);
+	outline: none;
+}
+
+.canvas-menu button.danger {
+	color: var(--bad);
+}
+
+.canvas-menu button[aria-disabled="true"] {
+	color: var(--muted);
+	cursor: not-allowed;
+}
+
+.canvas-menu button[aria-disabled="true"]:hover {
+	background: none;
+}
+
+.canvas-menu button[aria-disabled="true"]:focus-visible {
+	background: var(--surface-2);
+}
+
+.canvas-menu-text {
+	display: grid;
+	gap: 0.05rem;
+}
+
+.canvas-menu-detail {
+	color: var(--muted);
+	font-size: 0.76rem;
+}
+
+.canvas-menu .canvas-icon {
+	color: var(--muted);
+}
+
+.canvas-menu button.danger .canvas-icon {
+	color: inherit;
+}
+
+/* The bar of changes awaiting a deploy */
+.canvas-pending {
+	position: absolute;
+	bottom: 0.9rem;
+	left: 50%;
+	z-index: 6;
+	display: grid;
+	gap: 0.4rem;
+	transform: translateX(-50%);
+}
+
+/* With a drawer open, the bar centres on the canvas left beside it. */
+.canvas:has(.canvas-drawer) .canvas-pending {
+	left: calc((100% - min(38rem, 100% - 1.5rem)) / 2);
+}
+
+.canvas-pending-bar {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 0.35rem 0.35rem 0.35rem 0.5rem;
+	border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line-2));
+	border-radius: 12px;
+	background: var(--surface);
+	box-shadow: 0 10px 30px #0002;
+}
+
+.canvas-pending-count {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.3rem 0.4rem;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: 0.88rem;
+	font-weight: 550;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.canvas-pending-count:hover {
+	background: var(--surface-2);
+}
+
+/* The list opens above the bar without widening it: the bar keeps its width and Deploy its place. */
+.canvas-pending-list {
+	position: absolute;
+	bottom: calc(100% + 0.4rem);
+	left: 50%;
+	width: max-content;
+	min-width: 100%;
+	max-width: min(36rem, 92vw);
+	transform: translateX(-50%);
+	display: grid;
+	gap: 0.15rem;
+	max-height: 14rem;
+	margin: 0;
+	padding: 0.35rem;
+	overflow: auto;
+	list-style: none;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	box-shadow: 0 10px 30px #0002;
+}
+
+.canvas-pending-list li {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+}
+
+.canvas-pending-list .canvas-pending-all {
+	justify-content: space-between;
+	gap: 0.75rem;
+	padding: 0.25rem 0.25rem 0.4rem 0.5rem;
+	margin-bottom: 0.15rem;
+	border-bottom: 1px solid var(--line-2);
+}
+
+.canvas-pending-list .canvas-pending-all span {
+	min-width: 0;
+	line-height: 1.35;
+}
+
+.canvas-pending-list .canvas-pending-open {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.4rem 0.5rem;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+	font-size: 0.85rem;
+	text-align: left;
+	cursor: pointer;
+}
+
+.canvas-pending-list button:hover {
+	background: var(--surface-2);
+}
+
+.canvas-pending-list .canvas-pending-revert {
+	flex: none;
+	padding: 0.3rem 0.55rem;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	font-size: 0.8rem;
+	cursor: pointer;
+}
+
+.canvas-pending-list .canvas-pending-revert:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.canvas-pending-blocker {
+	display: grid;
+	white-space: nowrap;
+	gap: 0.05rem;
+	padding: 0.2rem 0.55rem;
+	border: 0;
+	border-left: 1px solid var(--line);
+	background: none;
+	color: var(--warn);
+	font: inherit;
+	font-size: 0.8rem;
+	line-height: 1.25;
+	text-align: left;
+	cursor: pointer;
+}
+
+.canvas-pending-blocker:hover .canvas-pending-blocker-link {
+	text-decoration: underline;
+}
+
+.canvas-pending-blocker-link {
+	color: var(--accent);
+}
+
+/* A change that also blocks the next deploy (a name bound to a database that could not be created). */
+.canvas-pending-list li[data-warning] .muted {
+	color: var(--warn);
+}
+
+/* What blocks Deploy, whole, at the top of the list: a phone's bar shows only the start of it. */
+.canvas-pending-list .canvas-pending-blocked {
+	display: none;
+}
+
+/* The sheet's scrim, and a bar with nothing but the reason Deploy cannot run: a phone's only. */
+.canvas-pending-scrim,
+.canvas-pending[data-blocker-only] {
+	display: none;
+}
+
+/* The drawer: flush with the canvas's right edge, so nothing of the canvas shows to its right. */
+.canvas-drawer {
+	position: absolute;
+	top: 0.75rem;
+	right: 0;
+	bottom: 0.75rem;
+	z-index: 8;
+	display: flex;
+	flex-direction: column;
+	width: min(38rem, calc(100% - 1.5rem));
+	border: 1px solid var(--line-2);
+	border-right: 0;
+	border-radius: 14px 0 0 14px;
+	background: var(--surface);
+	box-shadow: 0 18px 50px #0003;
+	/* Slides in, opaque from its first frame: nothing behind shows through it. */
+	animation: canvas-drawer-in 0.16s ease-out;
+}
+
+@keyframes canvas-drawer-in {
+	from {
+		transform: translateX(16px);
+	}
+}
+
+.canvas-drawer-head {
+	display: flex;
+	align-items: center;
+	gap: 0.8rem;
+	padding: 1.1rem 1rem 0.8rem 1.25rem;
+}
+
+.canvas-drawer-head > div {
+	flex: 1;
+	min-width: 0;
+}
+
+.canvas-drawer-head h2 {
+	font-size: 1.2rem;
+	overflow-wrap: anywhere;
+}
+
+/* The title takes focus only so the drawer is announced and Tab starts inside it. */
+.canvas-drawer-head h2:focus {
+	outline: none;
+}
+
+.canvas-drawer-head p {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem;
+	margin-top: 0.2rem;
+}
+
+.canvas-drawer-head .canvas-icon-button {
+	border-radius: 8px;
+}
+
+.canvas-drawer-icon {
+	display: grid;
+	place-items: center;
+	color: var(--fg-2);
+}
+
+.canvas-drawer-tabs {
+	display: flex;
+	gap: 0.25rem;
+	padding: 0 1.1rem;
+	overflow-x: auto;
+	border-bottom: 1px solid var(--line);
+	scrollbar-width: none;
+}
+
+.canvas-drawer-tabs button {
+	margin-bottom: -1px;
+	padding: 0.55rem 0.7rem;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	background: none;
+	color: var(--muted);
+	font: inherit;
+	font-size: 0.9rem;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.canvas-drawer-tabs button:hover {
+	color: var(--fg);
+}
+
+.canvas-drawer-tabs button[aria-selected="true"] {
+	border-bottom-color: var(--accent);
+	color: var(--fg);
+	font-weight: 550;
+}
+
+.canvas-drawer-body {
+	flex: 1;
+	min-height: 0;
+	padding: 1.25rem;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+
+/* A card directly in a drawer (readiness, deployment progress) reads as one of its sections: square, so
+ * the rule above it, between sections, is a plain line. */
+.canvas-drawer-body > .card {
+	border: 0;
+	border-radius: 0;
+	background: none;
+	box-shadow: none;
+}
+
+.canvas-drawer-body > .card > .card-head {
+	padding: 0 0 0.75rem;
+	border: 0;
+}
+
+.canvas-drawer-body > .card > .card-head h2 {
+	font-size: 0.95rem;
+}
+
+.canvas-drawer-body > .card > .card-body {
+	display: grid;
+	justify-items: start;
+	gap: 0.5rem;
+	padding: 0;
+}
+
+.resource-panel-section + .resource-panel-section,
+.canvas-drawer-body > .card + .resource-panel-section,
+.canvas-drawer-body > .resource-panel-section + .card {
+	margin-top: 1.4rem;
+	padding-top: 1.25rem;
+	border-top: 1px solid var(--line);
+}
+
+.resource-panel-section h4 {
+	margin: 0 0 0.75rem;
+	font-size: 0.95rem;
+}
+
+.resource-panel-section .resource-config {
+	margin: 0.9rem 0 0.75rem;
+}
+
+.resource-panel-section > .resource-endpoint {
+	display: inline-block;
+	margin-top: 0.75rem;
+}
+
+.resource-panel-section > p + p,
+.resource-panel-section > p + .inline,
+.resource-panel-section > .notice + .btn,
+.resource-panel-section > p + .btn {
+	margin-top: 0.7rem;
+}
+
+.resource-config-row {
+	display: contents;
+}
+
+.canvas-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.55rem;
+	margin-bottom: 0.5rem;
+}
+
+.canvas-line h4 {
+	margin: 0;
+}
+
+.canvas-error {
+	margin: 0.7rem 0;
+	white-space: pre-wrap;
+}
+
+.canvas-endpoints {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem 0.5rem;
+	margin: 0.8rem 0;
+	padding: 0;
+	list-style: none;
+}
+
+.canvas-endpoints a {
+	display: block;
+	padding: 0.25rem 0.55rem;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	font-size: 0.85rem;
+}
+
+.canvas-uses {
+	display: grid;
+	gap: 0.4rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: 0.88rem;
+}
+
+.canvas-uses li {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.canvas-uses li > span:first-child {
+	flex: 1;
+	min-width: 0;
+}
+
+/* A list of names in a drawer, each with what answers it and the way to change that. */
+.canvas-rows {
+	display: grid;
+	margin: 0 0 0.75rem;
+	padding: 0;
+	list-style: none;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+}
+
+.canvas-rows > li {
+	display: grid;
+	gap: 0.5rem;
+	padding: 0.75rem 0.9rem;
+}
+
+.canvas-rows > li + li {
+	border-top: 1px solid var(--line);
+}
+
+.canvas-row-name {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem;
+}
+
+.canvas-row-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.canvas-row-controls .editor-select {
+	flex: 1 1 12rem;
+	width: auto;
+}
+
+.canvas-danger {
+	border-top-color: color-mix(in srgb, var(--bad) 35%, var(--line)) !important;
+}
+
+.canvas-danger h4 {
+	color: var(--bad);
+}
+
+.canvas-danger .notice {
+	margin: 0.7rem 0;
+}
+
+.canvas-danger > p.small {
+	margin-bottom: 0.8rem;
+}
+
+/* Tables in a drawer read as stacked rows: a drawer is too narrow for columns. */
+.canvas-table thead {
+	display: none;
+}
+
+.canvas-table,
+.canvas-table tbody,
+.canvas-table td {
+	display: block;
+}
+
+.canvas-table tr {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 0.5rem 0.75rem;
+	padding: 0.85rem 1rem;
+	border-bottom: 1px solid var(--line);
+}
+
+.canvas-table tbody tr:hover td {
+	background: none;
+}
+
+.canvas-table td {
+	padding: 0;
+	border: 0;
+}
+
+.canvas-table td:nth-child(2) {
+	grid-column: 1 / -1;
+	grid-row: 2;
+}
+
+.canvas-table td:nth-child(3) {
+	grid-column: 2;
+	grid-row: 1;
+	justify-self: end;
+	text-align: right;
+}
+
+.canvas-table td:first-child strong + .resource-caption {
+	display: inline;
+	margin-left: 0.4rem;
+}
+
+/* The empty canvas invites the first thing. */
+.canvas-empty {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	z-index: 4;
+	width: min(30rem, calc(100% - 2rem));
+	padding: 0 1.25rem 1.25rem;
+	border: 1px dashed var(--line-2);
+	border-radius: 14px;
+	background: color-mix(in srgb, var(--surface) 94%, transparent);
+	box-shadow: var(--shadow);
+	text-align: center;
+	transform: translate(-50%, -50%);
+}
+
+.canvas-empty > .empty {
+	padding: 1.75rem 0.5rem 1rem;
+}
+
+.canvas-empty > h3 {
+	margin-top: 1.5rem;
+}
+
+.canvas-empty > p {
+	margin-top: 0.5rem;
+	color: var(--muted);
+}
+
+.canvas-empty form .inline {
+	justify-content: center;
+}
+
+@media (max-width: 650px) {
+	.canvas-corner {
+		top: 0.5rem;
+		left: 0.5rem;
+		width: calc(100% - 6.5rem);
+	}
+
+	.canvas-summary {
+		padding: 0.4rem 0.6rem;
+		font-size: 0.8rem;
+	}
+
+	.canvas-summary-more,
+	.canvas-add-button kbd {
+		display: none;
+	}
+
+	.canvas-add {
+		top: 0.5rem;
+		right: 0.5rem;
+	}
+
+	/* The controls and the bar of changes share one compact row along the bottom: the controls
+	   on the left (a pinch zooms, so + and − go), the bar filling the rest. */
+	.canvas-controls {
+		bottom: 0.5rem;
+		left: 0.5rem;
+		display: flex;
+		gap: 0.3rem;
+	}
+
+	.canvas-zoom-step {
+		display: none;
+	}
+
+	.canvas-control-group {
+		display: flex;
+	}
+
+	.canvas-control-group + .canvas-control-group {
+		margin-top: 0;
+	}
+
+	.canvas-icon-button {
+		width: 2rem;
+		height: 2rem;
+	}
+
+	.canvas-shelf {
+		height: 4rem;
+	}
+
+	.canvas-shelf-top {
+		display: block;
+	}
+
+	.canvas-pending {
+		left: 9.9rem;
+		right: 0.5rem;
+		bottom: 0.5rem;
+		transform: none;
+	}
+
+	.canvas:has(.canvas-drawer) .canvas-pending {
+		left: 9.9rem;
+	}
+
+	.canvas-pending-bar {
+		min-height: 2.15rem;
+		padding: 0.15rem 0.2rem 0.15rem 0.4rem;
+		gap: 0.3rem;
+	}
+
+	.canvas-pending-count {
+		font-size: 0.8rem;
+	}
+
+	/* Said to a screen reader, not shown: the row has no room. */
+	.canvas-pending-words {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	/* The list of changes opens as a sheet from the bottom, over everything; a tap outside folds it. */
+	.canvas-pending-list {
+		position: fixed;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		width: auto;
+		min-width: 0;
+		max-width: none;
+		transform: none;
+		z-index: 40;
+		max-height: 60vh;
+		padding: 0.6rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom));
+		border-radius: 16px 16px 0 0;
+		box-shadow: 0 -10px 30px #0003;
+	}
+
+	.canvas-pending-list .canvas-pending-sheet-head {
+		display: flex !important;
+	}
+
+	.canvas .canvas-attribution {
+		bottom: 0.8rem;
+	}
+
+	.canvas-pending-bar {
+		justify-content: space-between;
+	}
+
+	.canvas-pending-count {
+		white-space: normal;
+		text-align: left;
+	}
+
+	.canvas-pending-bar {
+		flex-wrap: wrap;
+	}
+
+	/* The bar fits the row it is given: the reason wraps to two lines at most, whole in the sheet. */
+	.canvas-pending {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.canvas-pending-bar {
+		min-width: 0;
+	}
+
+	.canvas-pending-blocker {
+		order: 3;
+		flex-basis: 100%;
+		min-width: 0;
+		border-left: 0;
+		border-top: 1px solid var(--line);
+		padding-top: 0.3rem;
+		white-space: normal;
+	}
+
+	.canvas-pending-blocker-text {
+		overflow: hidden;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
+
+	.canvas-pending[data-blocker-only] {
+		display: grid;
+	}
+
+	.canvas:has(.canvas-pending[data-blocker-only]) > .canvas-shelf {
+		display: block;
+	}
+
+	.canvas-pending[data-blocker-only] .canvas-pending-blocker {
+		order: 0;
+		flex: 1 1 0;
+		border-top: 0;
+		padding-top: 0.2rem;
+	}
+
+	.canvas-pending[data-blocker-only] .canvas-pending-bar {
+		flex-wrap: nowrap;
+	}
+
+	.canvas-pending-list .canvas-pending-blocked {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem 0.6rem;
+		padding: 0.2rem 0.4rem 0.5rem;
+		margin-bottom: 0.2rem;
+		border-bottom: 1px solid var(--line-2);
+		color: var(--warn);
+		font-size: 0.85rem;
+	}
+
+	.canvas-pending-scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		display: block;
+		padding: 0;
+		border: 0;
+		background: #0004;
+	}
+
+	.canvas-handle-tip {
+		display: none;
+	}
+
+	.canvas-drawer {
+		position: fixed;
+		inset: 0;
+		z-index: 30;
+		width: auto;
+		border: 0;
+		border-radius: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.canvas-drawer,
+	.canvas-status-icon.working svg {
+		animation: none;
+	}
+
+	.canvas-card,
+	.canvas .canvas-handle,
+	.canvas-handle-tip {
+		transition: none;
+	}
+
+	.canvas .canvas-edge.saving {
+		animation: none;
+	}
+}
+
+.resource-panel-section > .editor-select + p {
+	margin-top: 0.55rem;
+}
+
+/* A preview's problems: one short line each, the console's full wording behind Details. */
+.preview-problems {
+	display: grid;
+	gap: 0.6rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.preview-problems li {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 0.55rem;
+	align-items: baseline;
+}
+
+.preview-problems p {
+	margin: 0;
+}
+
+.preview-problems details {
+	margin-top: 0.2rem;
+}
+
+.preview-problems summary {
+	cursor: pointer;
+	width: fit-content;
+}
+
+.preview-problems details p {
+	margin-top: 0.3rem;
+	line-height: 1.45;
+}
+
+/* What blocks Deploy is said beside the page's Deploy; on a phone, whose header hides it, in the bar. */
+.canvas-pending-blocker-text {
+	display: none;
+}
+
+@media (max-width: 650px) {
+	.canvas-pending-blocker-text {
+		display: -webkit-box;
+	}
+}
+
+/* Cancelling a database not yet built: asked in place, and asked until answered. */
+.canvas-cancel-ask {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.45rem;
+	align-items: center;
+	padding: 0.5rem 0.6rem;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+}
+
+/* A choice that can be made, with a warning of what follows (a database that could not be created). */
+.canvas-menu button[data-warning] .canvas-menu-detail {
+	color: var(--warn);
+}
+
+/* The sheet's own head, shown only where the list is a sheet (a phone's). */
+.canvas-pending-sheet-head {
+	display: none !important;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0.2rem 0.3rem 0.4rem;
+	font-weight: 600;
+}
+
+/* The lines' labels follow the cards in the page (so Tab reaches the cards first) and still sit under them. */
+.canvas .react-flow__node {
+	z-index: 1 !important;
+}
+
+@media (max-width: 650px) {
+	/* The bar shares the bottom row with the controls: the credit sits just above it. */
+	.canvas:has(.canvas-pending) .canvas-attribution {
+		bottom: 3.1rem;
+	}
+}
+
+/* A database job's build log, in its drawer. */
+.canvas-job-log {
+	margin-top: 0.6rem;
+}
+
+.canvas-job-log summary {
+	font-size: 0.85rem;
+	cursor: pointer;
+}
+
+.canvas-job-log pre {
+	max-height: 18rem;
+	margin-top: 0.4rem;
+	padding: 0.6rem;
+	overflow: auto;
+	border-radius: 8px;
+	background: var(--surface-2);
+	font-size: 0.78rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* A card that arrived from elsewhere (another tab, the CLI): lit a moment where it landed. */
+.canvas-card[data-arrived] {
+	animation: canvas-arrived 2.4s ease-out;
+}
+
+@keyframes canvas-arrived {
+	0%,
+	40% {
+		box-shadow: 0 0 0 3px var(--accent), 0 8px 24px #0002;
+	}
+	100% {
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.canvas-card[data-arrived] {
+		animation: none;
+		outline: 2px solid var(--accent);
+	}
+}
+
+/* Database Schema & Migrations drawer tab */
+.schema-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 0.9rem;
+}
+.schema-tables,
+.schema-migs {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	margin-top: 0.35rem;
+}
+.schema-table-card {
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--surface-2);
+	overflow: hidden;
+}
+.schema-table-card.pr-added {
+	border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
+}
+.schema-table-card.pr-updated {
+	border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+}
+.schema-table-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.4rem 0.6rem;
+	background: var(--surface);
+	border-bottom: 1px solid var(--line);
+}
+.schema-cols {
+	display: flex;
+	flex-direction: column;
+}
+.schema-col-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.4rem;
+	padding: 0.22rem 0.6rem;
+	border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+.schema-col-row:first-child {
+	border-top: none;
+}
+.schema-col-row.added {
+	background: var(--ok-soft);
+}
+.schema-col-row.dropped {
+	background: var(--bad-soft);
+}
+.schema-meta {
+	padding: 0.3rem 0.6rem;
+	border-top: 1px dashed var(--line);
+	background: var(--surface);
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+}
+.schema-mig-card {
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	overflow: hidden;
+}
+.schema-mig-btn {
+	appearance: none;
+	width: 100%;
+	text-align: left;
+	border: none;
+	background: transparent;
+	color: var(--fg);
+	padding: 0.38rem 0.6rem;
+	cursor: pointer;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.4rem;
+}
+.schema-mig-btn:hover {
+	background: var(--surface-2);
+}
+.schema-mig-sql {
+	margin: 0;
+	padding: 0.5rem 0.6rem;
+	border-top: 1px solid var(--line);
+	background: var(--surface-2);
+	font-family: var(--mono);
+	font-size: 0.76rem;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	word-break: break-word;
+	overflow-x: auto;
+}

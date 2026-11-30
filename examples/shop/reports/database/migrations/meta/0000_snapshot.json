@@ -1,0 +1,63 @@
+{
+	"version": "7",
+	"dialect": "postgresql",
+	"tables": {
+		"public.sales_snapshots": {
+			"name": "sales_snapshots",
+			"schema": "",
+			"columns": {
+				"id": {
+					"name": "id",
+					"type": "uuid",
+					"primaryKey": true,
+					"notNull": true,
+					"default": "gen_random_uuid()"
+				},
+				"taken_at": {
+					"name": "taken_at",
+					"type": "text",
+					"primaryKey": false,
+					"notNull": true
+				},
+				"placed_orders": {
+					"name": "placed_orders",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": true
+				},
+				"cancelled_orders": {
+					"name": "cancelled_orders",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": true
+				},
+				"revenue_cents": {
+					"name": "revenue_cents",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": true
+				}
+			},
+			"indexes": {},
+			"foreignKeys": {},
+			"compositePrimaryKeys": {},
+			"uniqueConstraints": {},
+			"policies": {},
+			"checkConstraints": {},
+			"isRLSEnabled": false
+		}
+	},
+	"enums": {},
+	"schemas": {},
+	"sequences": {},
+	"roles": {},
+	"policies": {},
+	"views": {},
+	"_meta": {
+		"schemas": {},
+		"tables": {},
+		"columns": {}
+	},
+	"id": "157f96c8-875a-40a7-9f7a-1cc52ad6e1bf",
+	"prevId": "204be78a-1f8c-4fe3-a118-a2f2d1625082"
+}

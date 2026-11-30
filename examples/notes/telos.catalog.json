@@ -1,0 +1,166 @@
+{
+	"version": 1,
+	"application": "notes",
+	"modules": [
+		{
+			"name": "notes",
+			"endpoints": [
+				{
+					"name": "create",
+					"address": "notes.create",
+					"mode": "command",
+					"fingerprint": "49f03cc7ff387abbae3c5741f1aacc760f67898d4d179fe3e7f8c48a16d030e4",
+					"http": {
+						"method": "POST",
+						"path": "/notes"
+					}
+				},
+				{
+					"name": "get",
+					"address": "notes.get",
+					"mode": "query",
+					"fingerprint": "7a6ff3c8895229538e6ffc46a0b9531c479e96ac9802ff7137188915d64f2df3",
+					"http": {
+						"method": "GET",
+						"path": "/notes/:id"
+					}
+				},
+				{
+					"name": "list",
+					"address": "notes.list",
+					"mode": "query",
+					"fingerprint": "058405a7f6c5deb9bc4b6ad09a75ebd9db1bd9f94a03d25f67142c1dfc83e53e",
+					"http": {
+						"method": "GET",
+						"path": "/notes"
+					}
+				},
+				{
+					"name": "remove",
+					"address": "notes.remove",
+					"mode": "command",
+					"fingerprint": "2da4a92ed30bf50f17eae9aa6aeffce020e4b21f54417dfa624407f176cdce47",
+					"http": {
+						"method": "DELETE",
+						"path": "/notes/:id"
+					}
+				},
+				{
+					"name": "update",
+					"address": "notes.update",
+					"mode": "command",
+					"fingerprint": "7f3f972af8a36bebaaea68d7b0793fd6c93d772e9c06ad56e80e0a4e1f028818",
+					"http": {
+						"method": "PATCH",
+						"path": "/notes/:id"
+					}
+				}
+			],
+			"databases": [
+				"Notes"
+			],
+			"ports": [
+				"Notifications"
+			],
+			"repositories": [
+				"Notes"
+			],
+			"readers": [
+				"ListNotes"
+			],
+			"secrets": [
+				"NotesWebhookUrl"
+			]
+		},
+		{
+			"name": "stats",
+			"endpoints": [
+				{
+					"name": "summary",
+					"address": "stats.summary",
+					"mode": "query",
+					"fingerprint": "55cfa48b2bc785627e7cd34d2f03ce9fa85de0abfc482c0760a41bf3863d8f12",
+					"http": {
+						"method": "GET",
+						"path": "/stats"
+					}
+				}
+			],
+			"databases": [],
+			"ports": [],
+			"repositories": [],
+			"readers": [],
+			"secrets": []
+		}
+	],
+	"databases": [
+		{
+			"name": "Notes",
+			"module": "notes",
+			"migrations": [
+				"0000_initial.sql"
+			],
+			"fingerprint": "6d5d8f79414e67cb0f884ddcb9bf2fc06ac295b8f62a0c8917302485851d6dae"
+		}
+	],
+	"ports": [
+		{
+			"name": "Notifications",
+			"module": "notes"
+		}
+	],
+	"secrets": [
+		"NotesWebhookUrl"
+	],
+	"webApps": [],
+	"routes": [
+		{
+			"method": "POST",
+			"path": "/notes",
+			"address": "notes.create"
+		},
+		{
+			"method": "GET",
+			"path": "/notes/:id",
+			"address": "notes.get"
+		},
+		{
+			"method": "GET",
+			"path": "/notes",
+			"address": "notes.list"
+		},
+		{
+			"method": "DELETE",
+			"path": "/notes/:id",
+			"address": "notes.remove"
+		},
+		{
+			"method": "PATCH",
+			"path": "/notes/:id",
+			"address": "notes.update"
+		},
+		{
+			"method": "GET",
+			"path": "/stats",
+			"address": "stats.summary"
+		}
+	],
+	"layout": {
+		"kind": "split",
+		"runtimes": [
+			{
+				"name": "notes",
+				"modules": [
+					"notes"
+				]
+			},
+			{
+				"name": "stats",
+				"modules": [
+					"stats"
+				]
+			}
+		]
+	},
+	"fingerprint": "97446ea6afe9c6c8cd90aaae81a861c72e5a25c936c86e32e1a422a47148fc9e"
+}

@@ -1,0 +1,25 @@
+{
+	"name": "@telos/neon-sdk",
+	"version": "0.13.0",
+	"description": "A Pulumi provider dynamically bridged from neon.",
+	"repository": "https://github.com/kislerdm/terraform-provider-neon",
+	"scripts": {
+		"build": "tsc -p tsconfig.json && cp package.json bin/"
+	},
+	"dependencies": {
+		"@pulumi/pulumi": "^3.262.0"
+	},
+	"pulumi": {
+		"resource": true,
+		"name": "terraform-provider",
+		"version": "1.2.1",
+		"parameterization": {
+			"name": "neon",
+			"version": "0.13.0",
+			"value": "eyJyZW1vdGUiOnsidXJsIjoicmVnaXN0cnkub3BlbnRvZnUub3JnL2tpc2xlcmRtL25lb24iLCJ2ZXJzaW9uIjoiMC4xMy4wIn19"
+		}
+	},
+	"private": true,
+	"main": "bin/index.js",
+	"types": "bin/index.d.ts"
+}

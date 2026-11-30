@@ -1,0 +1,19 @@
+{
+	"name": "@telos/compiler",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"telos": "workspace:*",
+		"typescript": "^5.9.3"
+	},
+	"devDependencies": {
+		"drizzle-orm": "^0.45.1"
+	}
+}

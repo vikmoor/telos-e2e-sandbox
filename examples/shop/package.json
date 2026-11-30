@@ -1,0 +1,23 @@
+{
+	"name": "@examples/shop",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"telos": "telos"
+	},
+	"dependencies": {
+		"@telos/provider-neon": "workspace:*",
+		"drizzle-orm": "^0.45.1",
+		"telos": "workspace:*",
+		"zod": "^4.3.6"
+	},
+	"devDependencies": {
+		"@electric-sql/pglite": "^0.3.0",
+		"@telos/cli": "workspace:*",
+		"@telos/provider-aws": "workspace:*",
+		"@telos/provider-cloudflare": "workspace:*",
+		"@telos/provider-local": "workspace:*",
+		"vitest": "^4.1.9"
+	}
+}

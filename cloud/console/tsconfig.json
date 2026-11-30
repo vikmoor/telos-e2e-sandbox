@@ -1,0 +1,12 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"baseUrl": ".",
+		"paths": {
+			"~telos/*": [".telos/gen/~telos/*"],
+			"~registry/*": ["./registry/*"]
+		}
+	},
+	"include": ["**/*.ts", ".telos/gen/**/*.ts"],
+	"exclude": ["node_modules", "web"]
+}

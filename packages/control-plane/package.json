@@ -1,0 +1,26 @@
+{
+	"name": "@telos/control-plane",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./ownership": "./src/ownership.ts",
+		"./bindings": "./src/bindings.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"@pulumi/command": "^1.2.1",
+		"@pulumi/pulumi": "^3.262.0",
+		"@telos/compiler": "workspace:*",
+		"@telos/provider-aws": "workspace:*",
+		"@telos/provider-local": "workspace:*",
+		"semver": "^7.7.0",
+		"telos": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/semver": "^7.7.0"
+	}
+}
