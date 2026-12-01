@@ -89,6 +89,10 @@ export const stressCommand: Command = {
 					console.log(
 						`Backlog drained in ${r.backlogDrainMs.toFixed(1)} ms · ${r.retries} retries`,
 					);
+				if (r.maxP95Ms !== null)
+					console.log(
+						`p95 threshold ≤ ${r.maxP95Ms} ms · ${r.latencyMs.p95 !== null && r.latencyMs.p95 <= r.maxP95Ms ? "PASS" : "FAIL"}`,
+					);
 				if (r.verificationError) console.error(r.verificationError);
 				if (r.representativeTraceId)
 					console.log(

@@ -9,6 +9,8 @@ type Workload =
 type Context = { app: RunningApp; index: number };
 type Scenario<T> = Workload & {
 	workers?: boolean;
+	/** Fail the scenario when its observed p95 invocation latency exceeds this limit. */
+	maxP95Ms?: number;
 	drainTimeoutMs?: number;
 	setup?: (app: RunningApp) => Promise<void>;
 	run: (context: Context) => Promise<T>;
@@ -102,6 +104,11 @@ export function stress<T>(name: string, scenario: Scenario<T>) {
 			overrides: { rate?: number; durationMs?: number } = {},
 		) {
 			if (!name.trim()) throw new Error("A stress scenario needs a name.");
+			if (
+				scenario.maxP95Ms !== undefined &&
+				(!Number.isFinite(scenario.maxP95Ms) || scenario.maxP95Ms < 0)
+			)
+				throw new Error("maxP95Ms must be a finite nonnegative number.");
 			const fixed = scenario.burst === undefined;
 			if (
 				!fixed &&
@@ -204,8 +211,10 @@ export function stress<T>(name: string, scenario: Scenario<T>) {
 							attempts.push(attempt);
 							if (
 								!representative ||
-								(representative.outcome !== "error" &&
-									(outcome === "error" || attempt.ms > representative.ms))
+								(scenario.maxP95Ms !== undefined
+									? attempt.ms > representative.ms
+									: representative.outcome !== "error" &&
+										(outcome === "error" || attempt.ms > representative.ms))
 							) {
 								if (representative) retained.delete(representative.traceId);
 								representative = attempt;
@@ -268,10 +277,15 @@ export function stress<T>(name: string, scenario: Scenario<T>) {
 					Object.fromEntries([...m].map(([k, v]) => [k, summary(v)]));
 				const outcomes = { accepted: 0, denied: 0, error: 0 };
 				for (const attempt of attempts) outcomes[attempt.outcome]++;
+				const latencyMs = summary(attempts.map((a) => a.ms));
+				const latencyPassed =
+					scenario.maxP95Ms === undefined ||
+					(latencyMs.p95 !== null && latencyMs.p95 <= scenario.maxP95Ms);
 				return {
 					report: {
 						name,
 						passed:
+							latencyPassed &&
 							verificationError === undefined &&
 							!outcomes.error &&
 							!missedDeadline &&
@@ -287,7 +301,8 @@ export function stress<T>(name: string, scenario: Scenario<T>) {
 						completedPerSecond:
 							(attempts.length * 1000) / Math.max(1, completedAt - start),
 						outcomes,
-						latencyMs: summary(attempts.map((a) => a.ms)),
+						latencyMs,
+						maxP95Ms: scenario.maxP95Ms ?? null,
 						spansMs: summarize(groups),
 						queueDelayMs: summarize(queues),
 						retries,
