@@ -16,6 +16,7 @@ export type ConnectionStatus = "pending" | "connected" | "verified" | "failed";
 export type ApiKeyCredential = {
 	readonly type: "api-key";
 	readonly value: string;
+	readonly email?: string;
 };
 
 /** A role in another AWS account, created there by the console's one-click stack. */
@@ -200,6 +201,11 @@ function credentialProblem(
 		return `${PROVIDERS[provider].label} connections hold ${authentication === "assume-role" ? "a linked role" : authentication === "api-key" ? "an API key" : "a GitHub App"}, but this one holds ${text(credential.type) ? `"${credential.type}"` : "no credential"}.`;
 	if (credential.type === "api-key" && !text(credential.value))
 		return "Its API key is missing.";
+	if (
+		provider === "upstash" &&
+		(!text(credential.email) || !/^[^\s@:]+@[^\s@:]+$/u.test(credential.email))
+	)
+		return "Its Upstash account email is missing or invalid.";
 	if (
 		credential.type === "assume-role" &&
 		!(

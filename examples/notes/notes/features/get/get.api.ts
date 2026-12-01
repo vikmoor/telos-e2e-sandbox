@@ -1,12 +1,9 @@
-import { api, fail, ok } from "telos/api";
+import { fail, ok, query } from "telos/api";
 import { noteRepository } from "~notes/database/repositories/notes.repository.ts";
 
-export const get = api(
+export const get = query(
 	{
-		mode: "query",
-		expose: true,
-		method: "GET",
-		path: "/notes/:id",
+		http: { method: "GET", path: "/notes/:id" },
 		errors: { noteNotFound: 404 },
 	},
 	async (input: { readonly id: string }) => {

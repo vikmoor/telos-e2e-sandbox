@@ -1,9 +1,9 @@
 import type { Host } from "./host.ts";
 import { sameRecord } from "./resource-records.ts";
 import {
-	type DatabaseAccess,
 	instanceStage,
 	isResourceKind,
+	type ResourceAccess,
 	type ResourceInstanceRef,
 	type ResourceKind,
 	type ResourceRecord,
@@ -17,9 +17,6 @@ import { type Target, targetStage } from "./targets.ts";
  * with. Reserved: no environment name starts with `_`.
  */
 export const RESOURCE_ACCESS_STAGE = "_resource-connections";
-
-/** An instance's access as one generation holds it, with when it was sealed, so one no record names can be told apart from one about to be. */
-type SealedGeneration = DatabaseAccess & { readonly sealedAt: string };
 
 /** The secret one generation of an instance's access is kept under. Stage, kind, and resource names hold no dots. */
 export function generationSecretName(
@@ -52,19 +49,48 @@ function parseGenerationSecretName(name: string):
 }
 
 function parseAccess(
+	kind: ResourceKind,
 	raw: string | undefined,
-): (DatabaseAccess & { readonly sealedAt?: string }) | undefined {
+): (ResourceAccess & { readonly sealedAt?: string }) | undefined {
 	if (!raw) return undefined;
-	const parsed = JSON.parse(raw) as Partial<SealedGeneration>;
+	const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+	if (!parsed || typeof parsed !== "object") return undefined;
+	const time =
+		typeof parsed.sealedAt === "string" ? { sealedAt: parsed.sealedAt } : {};
+	if (kind === "bucket") {
+		if (
+			parsed.kind !== "s3" ||
+			typeof parsed.bucket !== "string" ||
+			typeof parsed.region !== "string" ||
+			typeof parsed.accountId !== "string" ||
+			!/^\d{12}$/u.test(parsed.accountId)
+		)
+			return undefined;
+		return {
+			kind: "s3",
+			bucket: parsed.bucket,
+			region: parsed.region,
+			accountId: parsed.accountId,
+			...time,
+		};
+	}
+	if (kind === "cache") {
+		if (
+			parsed.kind !== "upstash" ||
+			typeof parsed.url !== "string" ||
+			typeof parsed.token !== "string"
+		)
+			return undefined;
+		return { kind: "upstash", url: parsed.url, token: parsed.token, ...time };
+	}
+	if (parsed.kind !== undefined) return undefined;
 	if (typeof parsed.url !== "string") return undefined;
 	return {
 		url: parsed.url,
 		...(typeof parsed.directUrl === "string"
 			? { directUrl: parsed.directUrl }
 			: {}),
-		...(typeof parsed.sealedAt === "string"
-			? { sealedAt: parsed.sealedAt }
-			: {}),
+		...time,
 	};
 }
 
@@ -77,15 +103,16 @@ export async function sealAccessGeneration(
 	host: Host,
 	project: string,
 	instance: ResourceInstanceRef,
-	access: DatabaseAccess,
+	access: ResourceAccess,
 	now: Date = new Date(),
 ): Promise<string> {
 	const generation = crypto.randomUUID().replaceAll("-", "");
-	const sealed: SealedGeneration = {
-		url: access.url,
-		...(access.directUrl ? { directUrl: access.directUrl } : {}),
-		sealedAt: now.toISOString(),
-	};
+	const sealed = parseAccess(
+		instance.kind,
+		JSON.stringify({ ...access, sealedAt: now.toISOString() }),
+	);
+	if (!sealed)
+		throw new Error(`Invalid access for ${instance.kind} ${instance.name}.`);
 	await host.secrets.set(
 		project,
 		RESOURCE_ACCESS_STAGE,
@@ -108,20 +135,17 @@ export async function accessOf(
 	host: Pick<Host, "secrets">,
 	project: string,
 	record: AccessHolder,
-): Promise<DatabaseAccess | undefined> {
+): Promise<ResourceAccess | undefined> {
 	if (!record.generation) return undefined;
 	const raw = await host.secrets.get(
 		project,
 		RESOURCE_ACCESS_STAGE,
 		generationSecretName(record, instanceStage(record), record.generation),
 	);
-	const parsed = parseAccess(raw);
-	return parsed
-		? {
-				url: parsed.url,
-				...(parsed.directUrl ? { directUrl: parsed.directUrl } : {}),
-			}
-		: undefined;
+	const parsed = parseAccess(record.kind, raw);
+	if (!parsed) return undefined;
+	const { sealedAt: _sealedAt, ...access } = parsed;
+	return access;
 }
 
 /**
@@ -135,7 +159,7 @@ export async function readCommittedAccess(
 ): Promise<
 	| {
 			readonly record: ResourceRecord;
-			readonly access: DatabaseAccess | undefined;
+			readonly access: ResourceAccess | undefined;
 	  }
 	| undefined
 > {
@@ -211,6 +235,7 @@ export async function sweepAccessGenerations(
 		const record = await records.get(key);
 		if (record?.generation === parsed.generation) continue;
 		const sealedAt = parseAccess(
+			parsed.kind,
 			await host.secrets.get(project, RESOURCE_ACCESS_STAGE, name),
 		)?.sealedAt;
 		if (sealedAt && Date.parse(sealedAt) > cutoff) continue;

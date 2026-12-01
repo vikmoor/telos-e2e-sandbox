@@ -7,11 +7,8 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseManifest } from "@telos/compiler";
-import {
-	type DrizzleSnapshotJSON,
-	generateDrizzleJson,
-	generateMigration,
-} from "drizzle-kit/api";
+import type { DrizzleSnapshotJSON } from "drizzle-kit/api";
+import { withAuditSchema } from "telos/internal/audit-schema";
 
 const DATABASE_META = Symbol.for("telos.database");
 
@@ -28,6 +25,7 @@ export async function declaredSchema(
 		| { readonly [key: symbol]: { readonly schema?: Record<string, unknown> } }
 		| undefined;
 	const schema = handle?.[DATABASE_META]?.schema;
+	if (database.auditLogs?.length) return withAuditSchema(schema);
 	if (!schema) {
 		throw new Error(
 			`Database "${database.name}" declares no schema. Pass \`schema\` to database() to generate migrations from it.`,
@@ -68,6 +66,10 @@ export async function planMigration(
 	root: string,
 	database: DatabaseManifest,
 ): Promise<MigrationPlan> {
+	// Drizzle Kit changes Array.prototype on import. Keep it out of serve and PDF validation.
+	const { generateDrizzleJson, generateMigration } = await import(
+		"drizzle-kit/api"
+	);
 	const directory = resolve(root, database.migrations);
 	const schema = await declaredSchema(root, database);
 	const previous = latestSnapshot(directory) ?? generateDrizzleJson({});
@@ -78,6 +80,36 @@ export async function planMigration(
 		?.match(/^(\d{4})_/u)?.[1];
 	const next = String((last ? Number(last) : -1) + 1).padStart(4, "0");
 	return { statements, current, next };
+}
+
+export type MigrationCheck = { readonly database: string } & (
+	| { readonly status: "ok" }
+	| { readonly status: "drift"; readonly statements: readonly string[] }
+	| { readonly status: "error"; readonly detail: string }
+);
+
+export async function checkMigrations(
+	root: string,
+	databases: readonly DatabaseManifest[],
+): Promise<readonly MigrationCheck[]> {
+	const checks: MigrationCheck[] = [];
+	for (const database of databases) {
+		try {
+			const { statements } = await planMigration(root, database);
+			checks.push(
+				statements.length === 0
+					? { database: database.name, status: "ok" }
+					: { database: database.name, status: "drift", statements },
+			);
+		} catch (error) {
+			checks.push({
+				database: database.name,
+				status: "error",
+				detail: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+	return checks;
 }
 
 /** Write the migration SQL and its snapshot. Returns the SQL file path. */

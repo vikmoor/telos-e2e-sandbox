@@ -152,3 +152,34 @@ export function createBrowserClient<T, K extends string = FailureOf<T>>(
 	attachClientContract(client, Object.keys(contract.errors ?? {}));
 	return client as BrowserClient<T, K>;
 }
+
+export type { BrowserUpload } from "../files/types.ts";
+
+/** Send bytes directly to the storage destination supplied by an authorized application endpoint. */
+export async function uploadFile(
+	request: import("../files/types.ts").BrowserUpload,
+	file: Blob,
+	options: { readonly signal?: AbortSignal } = {},
+): Promise<void> {
+	let body: Blob | FormData = file;
+	let headers: HeadersInput | undefined;
+	if (request.method === "POST") {
+		const form = new FormData();
+		for (const [key, value] of Object.entries(request.fields))
+			form.append(key, value);
+		form.append("file", file);
+		body = form;
+	} else {
+		headers = request.headers;
+	}
+	const response = await fetch(request.url, {
+		method: request.method,
+		body,
+		...(headers ? { headers } : {}),
+		signal: options.signal ?? null,
+		credentials: "omit",
+	});
+	if (!response.ok)
+		throw new Error(`File upload failed with HTTP ${response.status}.`);
+	await response.body?.cancel();
+}

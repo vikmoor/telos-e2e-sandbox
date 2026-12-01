@@ -166,6 +166,22 @@ export function deployRolePolicy(inputs: DeployPolicyInputs): object {
 				Resource: "*",
 			},
 			{
+				Sid: "AppTenantTables",
+				Effect: "Allow",
+				Action: [
+					"dynamodb:CreateTable",
+					"dynamodb:DeleteTable",
+					"dynamodb:Describe*",
+					"dynamodb:ListTagsOfResource",
+					"dynamodb:TagResource",
+					"dynamodb:UntagResource",
+					"dynamodb:UpdateTable",
+					"dynamodb:UpdateTimeToLive",
+					"dynamodb:UpdateContinuousBackups",
+				],
+				Resource: `arn:aws:dynamodb:*:${inputs.account}:table/${inputs.application}-*-web-*-tenants-*`,
+			},
+			{
 				Sid: "AppRoles",
 				Effect: "Allow",
 				Action: ["iam:*"],

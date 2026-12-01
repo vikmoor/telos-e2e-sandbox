@@ -4,6 +4,7 @@ import {
 	declareCoverage,
 	recordCoverage,
 } from "../internal/runtime/coverage.ts";
+import { runtimeSpan } from "../trace/index.ts";
 
 /** The read-only face of a database handle: no insert, update, delete, or raw execute. */
 export type ReadOnlyDatabase<Schema extends Record<string, unknown>> = Pick<
@@ -44,19 +45,20 @@ export function reader<
 	const Name extends string,
 	DbName extends string,
 	Schema extends Record<string, unknown>,
-	F extends AnyReaderFunction,
+	Args extends unknown[],
+	Result,
 >(
 	name: Name,
-	options: { readonly database: Database<DbName, Schema> },
-	define: (r: ReaderHelpers<Schema>) => F,
-): Reader<F> {
+	database: Database<DbName, Schema>,
+	read: (helpers: ReaderHelpers<Schema>, ...args: Args) => Promise<Result>,
+): Reader<(...args: Args) => Promise<Result>> {
 	if (!/^[A-Z][A-Za-z0-9]*$/u.test(name)) {
 		throw new Error(
 			`Reader name "${name}" must be PascalCase (e.g. "ListOrders").`,
 		);
 	}
 	const helpers: ReaderHelpers<Schema> = {
-		db: options.database as ReadOnlyDatabase<Schema>,
+		db: database,
 		rows: async (select, map) => (await select).map(map),
 		one: async (select, map) => {
 			const [row] = await select;
@@ -64,15 +66,16 @@ export function reader<
 		},
 	};
 	declareCoverage("reader", name);
-	const defined = define(helpers);
-	const run = ((...args: unknown[]) => {
+	const run = (...args: Args) => {
 		recordCoverage("reader", name);
-		return (defined as (...inner: unknown[]) => unknown)(...args);
-	}) as F;
+		return runtimeSpan("reader", name, () => read(helpers, ...args), {
+			database: database.name,
+		});
+	};
 	for (const [key, value] of Object.entries({
 		kind: "reader",
 		name,
-		fake: (implementation: F) => implementation,
+		fake: (implementation: typeof run) => implementation,
 	})) {
 		Object.defineProperty(run, key, {
 			value,
@@ -80,5 +83,5 @@ export function reader<
 			configurable: true,
 		});
 	}
-	return run as Reader<F>;
+	return run as Reader<typeof run>;
 }

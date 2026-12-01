@@ -112,11 +112,26 @@ export function openApiDocument(manifest: ApplicationManifest): JsonSchema {
 				kind,
 			]);
 		}
+		if (api.rateLimit)
+			kindsByStatus.set(429, [
+				...(kindsByStatus.get(429) ?? []),
+				"rate_limited",
+			]);
 		for (const [status, kinds] of [...kindsByStatus].sort(
 			([left], [right]) => left - right,
 		)) {
 			responses[String(status)] = {
 				description: kinds.join(", "),
+				...(api.rateLimit && status === 429
+					? {
+							headers: {
+								"Retry-After": {
+									description: "Seconds until the rate limit resets",
+									schema: { type: "integer" },
+								},
+							},
+						}
+					: {}),
 				content: { "application/json": { schema: errorEnvelopeSchema(kinds) } },
 			};
 		}

@@ -157,5 +157,6 @@ export async function readResourceAccess(
 	project: string,
 	ref: ResourceInstanceRef,
 ): Promise<DatabaseAccess | undefined> {
-	return (await readCommittedAccess(host, project, ref))?.access;
+	const access = (await readCommittedAccess(host, project, ref))?.access;
+	return access && !("kind" in access) ? access : undefined;
 }

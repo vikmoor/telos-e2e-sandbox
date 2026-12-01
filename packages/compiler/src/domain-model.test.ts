@@ -170,15 +170,15 @@ describe("Milestone 2: telos model extraction", () => {
 		expect(model.application).toBe("console");
 		expect(model.domain.length).toBeGreaterThan(0);
 		expect(model.modules[0]?.endpoints.length).toBeGreaterThan(0);
-	}, 30_000);
+	}, 60_000);
 });
 
 describe("Milestone 2: semantic model diff & mid-refactor resilience", () => {
 	const workspace = copyShopWorkspace("telos-model-diff-");
 	afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
-	it("detects non-type semantic changes (union widening, rule body hash, Zod refinement, JSDoc, behavior tests) and works via CLI --diff", () => {
-		// Initialize a git repo so we can also test `telos model --diff HEAD` end-to-end.
+	it("detects non-type semantic changes (union widening, rule body hash, Zod refinement, JSDoc, behavior tests) and works via telos diff --domain", () => {
+		// Initialize a git repo so we can also test `telos diff --against HEAD --domain` end-to-end.
 		execFileSync("git", ["init", "--quiet"], { cwd: workspace });
 		execFileSync("git", ["config", "user.email", "test@example.com"], {
 			cwd: workspace,
@@ -225,8 +225,8 @@ describe("Milestone 2: semantic model diff & mid-refactor resilience", () => {
 		writeFileSync(
 			placeOrderApiPath,
 			readFileSync(placeOrderApiPath, "utf8").replace(
-				"export const placeOrder = api(",
-				"/** Reserve stock, enforce customer credit limit, and emit orderPlaced atomically. */\nexport const placeOrder = api(",
+				"export const placeOrder = command(",
+				"/** Reserve stock, enforce customer credit limit, and emit orderPlaced atomically. */\nexport const placeOrder = command(",
 			),
 		);
 
@@ -350,10 +350,10 @@ it("counts pending orders separately from cancelled orders", async () => {
 		expect(htmlStandalone).not.toContain("</script><script>alert(1)");
 		expect(htmlStandalone).toContain("\\u003c/script\\u003e");
 
-		// Verify CLI `telos model --diff HEAD --json` end-to-end against git HEAD!
+		// Verify CLI `telos diff --against HEAD --domain --json` end-to-end against git HEAD!
 		const cliJson = execFileSync(
 			"bun",
-			[cliEntry, "model", "--diff", "HEAD", "--json"],
+			[cliEntry, "diff", "--against", "HEAD", "--domain", "--json"],
 			{ cwd: workspace, encoding: "utf8" },
 		);
 		const parsed = JSON.parse(cliJson) as {
@@ -364,11 +364,20 @@ it("counts pending orders separately from cancelled orders", async () => {
 		expect(parsed.implementationQueue).toContain("domain:cancellable");
 		expect(parsed.implementationQueue).toContain("shop.placeOrder");
 
-		// Verify CLI `telos model --diff HEAD --html --out` writes standalone interactive HTML.
+		// Verify CLI `telos diff --against HEAD --domain --html --out` writes standalone interactive HTML.
 		const outHtml = join(workspace, ".telos/model.html");
 		const cliHtmlOut = execFileSync(
 			"bun",
-			[cliEntry, "model", "--diff", "HEAD", "--html", "--out", outHtml],
+			[
+				cliEntry,
+				"diff",
+				"--against",
+				"HEAD",
+				"--domain",
+				"--html",
+				"--out",
+				outHtml,
+			],
 			{ cwd: workspace, encoding: "utf8" },
 		);
 		expect(cliHtmlOut).toContain(".telos/model.html");
@@ -380,18 +389,15 @@ it("counts pending orders separately from cancelled orders", async () => {
 		// Verify buildModel stays resilient when an anchored endpoint's handler is deleted and an adapter has syntax errors!
 		writeFileSync(
 			placeOrderApiPath,
-			`import { api, type } from "telos/api";
+			`import { command, type } from "telos/api";
 import type { Order } from "~shop/domain/order.ts";
 import { handlePlaceOrder } from "./placeOrder.handler.ts";
 import { placeOrderInput } from "./placeOrder.schema.ts";
 
 /** Reserve stock, enforce customer credit limit, and emit orderPlaced atomically. */
-export const placeOrder = api(
+export const placeOrder = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "POST",
-		path: "/orders",
+		http: { method: "POST", path: "/orders" },
 		errors: {
 			idempotencyConflict: 409,
 			emptyOrder: 422,

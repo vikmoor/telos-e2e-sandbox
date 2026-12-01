@@ -1,4 +1,6 @@
-import { findApplicationRoot } from "@telos/compiler";
+import { type ApplicationManifest, findApplicationRoot } from "@telos/compiler";
+import { parseArgs } from "./args.ts";
+import { agent } from "./commands/agent.ts";
 import { build } from "./commands/build.ts";
 import { catalog } from "./commands/catalog.ts";
 import { check } from "./commands/check.ts";
@@ -8,9 +10,10 @@ import { db } from "./commands/db.ts";
 import { deploy } from "./commands/deploy.ts";
 import { destroy } from "./commands/destroy.ts";
 import { dev } from "./commands/dev.ts";
+import { diff } from "./commands/diff.ts";
 import { doctor } from "./commands/doctor.ts";
+import { events } from "./commands/events.ts";
 import { gen } from "./commands/gen.ts";
-import { host } from "./commands/host.ts";
 import { invoke } from "./commands/invoke.ts";
 import { jobs } from "./commands/jobs.ts";
 import {
@@ -18,54 +21,70 @@ import {
 	logoutCommand,
 	whoamiCommand,
 } from "./commands/login.ts";
+import { mail } from "./commands/mail.ts";
+import { make } from "./commands/make.ts";
 import { model } from "./commands/model.ts";
-import { preview } from "./commands/preview.ts";
+import { newApp } from "./commands/new.ts";
 import { provider } from "./commands/provider.ts";
 import { resource } from "./commands/resource.ts";
 import { sandbox } from "./commands/sandbox.ts";
+import { schedules } from "./commands/schedules.ts";
 import { secret } from "./commands/secret.ts";
 import { serve } from "./commands/serve.ts";
 import { setup } from "./commands/setup.ts";
+import { stressCommand } from "./commands/stress.ts";
+import { audit, traces } from "./commands/telemetry.ts";
 import { test } from "./commands/test.ts";
 import { tools } from "./commands/tools.ts";
+import { workspace } from "./commands/workspace.ts";
 import { prepareConsoleRunner } from "./console-runner.ts";
 
 export type CommandContext = {
 	readonly root: string;
 	readonly args: readonly string[];
+	readonly generated?: ApplicationManifest;
 };
 
 export type Command = {
 	readonly name: string;
 	readonly summary: string;
-	/** Earlier names still accepted, kept out of the usage listing. */
-	readonly aliases?: readonly string[];
+	/** Static help can be printed before resolving an application. */
+	readonly help?: string;
 	readonly run: (context: CommandContext) => Promise<void>;
 };
 
 const commands: readonly Command[] = [
 	setup,
 	invoke,
+	audit,
+	traces,
 	jobs,
+	schedules,
+	mail,
+	events,
 	loginCommand,
 	logoutCommand,
 	whoamiCommand,
+	agent,
 	dev,
 	gen,
+	newApp,
+	make,
 	check,
+	diff,
 	model,
 	sandbox,
+	stressCommand,
 	test,
 	build,
 	deploy,
 	serve,
 	destroy,
-	preview,
 	db,
 	secret,
 	connection,
 	resource,
-	host,
+	workspace,
 	config,
 	provider,
 	tools,
@@ -73,7 +92,36 @@ const commands: readonly Command[] = [
 	catalog,
 ];
 
-const NO_APP_ROOT_COMMANDS = new Set(["login", "logout", "whoami"]);
+const NO_APP_ROOT_COMMANDS = new Set([
+	"login",
+	"logout",
+	"whoami",
+	"new",
+	"agent",
+	"workspace",
+	"connection",
+]);
+
+function hostedReadWithoutCheckout(
+	name: string,
+	args: readonly string[],
+): boolean {
+	if (!["config", "provider", "resource", "secret"].includes(name))
+		return false;
+	const {
+		flags,
+		positionals: [action],
+	} = parseArgs(args);
+	const explicitProject = Boolean(flags.project && flags.project !== "true");
+	if (name === "config") return action === "show" && explicitProject;
+	if (action !== "list") return false;
+	if (name !== "secret") return explicitProject;
+	const hosted =
+		flags.workspace !== undefined ||
+		explicitProject ||
+		(flags.stage !== undefined && flags.stage !== "local");
+	return hosted && (explicitProject || flags.shared === "true");
+}
 
 function usage(): string {
 	const width = Math.max(...commands.map((command) => command.name.length));
@@ -92,22 +140,31 @@ export async function main(argv: readonly string[]): Promise<void> {
 		console.log(usage());
 		return;
 	}
-	const command = commands.find(
-		(candidate) => candidate.name === name || candidate.aliases?.includes(name),
-	);
+	const command = commands.find((candidate) => candidate.name === name);
 	if (!command) {
 		console.error(`Unknown command "${name}".\n\n${usage()}`);
 		process.exitCode = 1;
 		return;
 	}
+	if (
+		command.help &&
+		args.length === 1 &&
+		(args[0] === "--help" || args[0] === "-h")
+	) {
+		console.log(command.help);
+		return;
+	}
 	try {
-		if (NO_APP_ROOT_COMMANDS.has(command.name)) {
+		if (
+			NO_APP_ROOT_COMMANDS.has(command.name) ||
+			hostedReadWithoutCheckout(command.name, args)
+		) {
 			await command.run({ root: process.cwd(), args });
 			return;
 		}
 		const root = findApplicationRoot(process.cwd());
-		await prepareConsoleRunner(root, { name: command.name });
-		await command.run({ root, args });
+		const generated = await prepareConsoleRunner(root, { name: command.name });
+		await command.run({ root, args, ...(generated ? { generated } : {}) });
 	} catch (error) {
 		console.error(
 			`telos ${name}: ${error instanceof Error ? error.message : String(error)}`,

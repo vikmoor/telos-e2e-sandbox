@@ -150,7 +150,9 @@ export function checkEndpointArchitecture(
 		return (
 			ts.isCallExpression(value) &&
 			registered.has(value) &&
-			["repository", "reader", "port"].includes(factoryOf(program, value) ?? "")
+			["repository", "reader", "port", "mailer", "auditLog"].includes(
+				factoryOf(program, value) ?? "",
+			)
 		);
 	};
 	walkValueDependencies(program, endpoints, (node, label) => {
@@ -165,7 +167,9 @@ export function checkEndpointArchitecture(
 			const factory = factoryOf(program, node);
 			if (
 				factory &&
-				["repository", "reader", "port"].includes(factory) &&
+				["repository", "reader", "port", "mailer", "auditLog"].includes(
+					factory,
+				) &&
 				registered.has(node)
 			)
 				return false;

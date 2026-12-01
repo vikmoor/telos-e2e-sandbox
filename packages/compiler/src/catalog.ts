@@ -1,16 +1,24 @@
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { ApiContract, ApiMode, HttpMethod } from "telos/api";
 import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import type { ApiMode, HttpMethod } from "telos/api";
-import { JOBS_DATABASE, JOBS_SQL } from "telos/internal/jobs-schema";
+	COORDINATION_DATABASE,
+	COORDINATION_MIGRATION,
+	COORDINATION_SQL,
+} from "telos/internal/coordination-schema";
+import {
+	JOBS_DATABASE,
+	JOBS_SQL,
+	SCHEDULES_SQL,
+	TRACE_SQL,
+} from "telos/internal/jobs-schema";
 import { canonicalJson } from "telos/internal/wire";
-import type { ApplicationManifest } from "./model.ts";
+import type {
+	ApplicationManifest,
+	SubscriptionManifest,
+	TopicManifest,
+} from "./model.ts";
 
 /**
  * The catalog is the provider-neutral description of an application that
@@ -25,16 +33,52 @@ export type ApplicationCatalog = {
 	readonly databases: readonly CatalogDatabase[];
 	readonly ports: readonly CatalogPort[];
 	/** Every declared secret name. */
+	readonly fileCollections?: readonly string[];
+	readonly buckets?: readonly string[];
+	readonly caches?: readonly string[];
+	readonly rateLimits?: readonly string[];
+	readonly locks?: readonly string[];
+	readonly mailers?: readonly CatalogMailer[];
 	readonly secrets: readonly string[];
 	readonly webApps: readonly { readonly name: string; readonly api: string }[];
 	readonly routes: readonly CatalogRoute[];
+	readonly hasFileCollections?: true;
 	readonly layout: CatalogLayout;
 	readonly fingerprint: string;
 };
 
+export type CatalogMailer = {
+	readonly name: string;
+	readonly database: string;
+	readonly senderEnv: string;
+	readonly apiKey: string;
+};
+
 export type CatalogModule = {
 	readonly name: string;
+	readonly schedules?: readonly {
+		readonly id: string;
+		readonly operation: string;
+		readonly cron?: string;
+		readonly everyMs?: number;
+		readonly input?: unknown;
+		readonly overlap?: "skip" | "queue";
+		readonly environments?: Readonly<
+			Record<
+				string,
+				false | { readonly cron?: string; readonly everyMs?: number }
+			>
+		>;
+	}[];
 	readonly endpoints: readonly CatalogEndpoint[];
+	readonly topics?: readonly Omit<
+		TopicManifest,
+		"file" | "exportName" | "module"
+	>[];
+	readonly subscriptions?: readonly Omit<
+		SubscriptionManifest,
+		"file" | "exportName" | "module"
+	>[];
 	/** Databases registered by this module. */
 	readonly databases: readonly string[];
 	/** Ports registered by this module. */
@@ -42,6 +86,12 @@ export type CatalogModule = {
 	readonly repositories: readonly string[];
 	readonly readers: readonly string[];
 	/** Secret names this module declares. Never values. */
+	readonly fileCollections?: readonly string[];
+	readonly buckets?: readonly string[];
+	readonly caches?: readonly string[];
+	readonly rateLimits?: readonly string[];
+	readonly locks?: readonly string[];
+	readonly mailers?: readonly string[];
 	readonly secrets: readonly string[];
 };
 
@@ -50,7 +100,7 @@ export type CatalogPort = {
 	readonly module?: string;
 };
 
-export type CatalogEndpoint = {
+export type CatalogEndpoint = Pick<ApiContract, "cache" | "rateLimit"> & {
 	readonly name: string;
 	readonly address: string;
 	readonly mode: ApiMode;
@@ -63,6 +113,8 @@ export type CatalogDatabase = {
 	readonly name: string;
 	readonly module?: string;
 	readonly migrations: readonly string[];
+	readonly auditLogs?: readonly string[];
+	readonly events?: true;
 	readonly fingerprint: string;
 };
 
@@ -128,17 +180,27 @@ export function buildCatalog(
 		return {
 			name: database.name,
 			...(module ? { module } : {}),
+			...(database.auditLogs ? { auditLogs: database.auditLogs } : {}),
+			...(database.events ? { events: true as const } : {}),
 			migrations: names,
 			fingerprint,
 		};
 	});
 	if (manifest.databases.some((db) => db.name === JOBS_DATABASE))
 		throw new Error(`${JOBS_DATABASE} is reserved for background jobs.`);
-	if (manifest.apis.some((api) => api.background))
+	if (manifest.mailers?.length || manifest.apis.some((api) => api.background))
 		databases.push({
 			name: JOBS_DATABASE,
-			migrations: ["0000_jobs.sql"],
-			fingerprint: sha256(JOBS_SQL),
+			migrations: ["0000_jobs.sql", "0001_schedules.sql", "0002_trace.sql"],
+			fingerprint: sha256(JOBS_SQL + SCHEDULES_SQL + TRACE_SQL),
+		});
+	if (manifest.databases.some((db) => db.name === COORDINATION_DATABASE))
+		throw new Error(`${COORDINATION_DATABASE} is reserved for coordination.`);
+	if (manifest.rateLimits?.length || manifest.locks?.length)
+		databases.push({
+			name: COORDINATION_DATABASE,
+			migrations: [COORDINATION_MIGRATION],
+			fingerprint: sha256(COORDINATION_SQL),
 		});
 	const ports: CatalogPort[] = manifest.ports.map((entry) => {
 		const module = entry.module;
@@ -151,30 +213,78 @@ export function buildCatalog(
 		entries
 			.filter((entry) => entry.module === module)
 			.map((entry) => entry.name);
-	const modules: CatalogModule[] = manifest.modules.map((module) => ({
-		name: module.name,
-		endpoints: manifest.apis
-			.filter((api) => api.module === module.name)
-			.map((api) => ({
-				name: api.name,
-				address: api.address,
-				mode: api.mode,
-				...(api.background ? { background: api.background } : {}),
-				fingerprint: api.fingerprint,
-				...(api.expose && api.method && api.path
-					? { http: { method: api.method, path: api.path } }
-					: {}),
-			})),
-		databases: databases
-			.filter((database) => database.module === module.name)
-			.map((database) => database.name),
-		ports: ports
-			.filter((entry) => entry.module === module.name)
-			.map((entry) => entry.name),
-		repositories: owned(manifest.repositories, module.name),
-		readers: owned(manifest.readers, module.name),
-		secrets: owned(manifest.secrets, module.name),
-	}));
+	const moduleResources = (
+		kind:
+			| "fileCollections"
+			| "buckets"
+			| "caches"
+			| "rateLimits"
+			| "locks"
+			| "mailers",
+		entries: Parameters<typeof owned>[0] | undefined,
+		module: string,
+	) => {
+		const names = owned(entries ?? [], module);
+		return names.length ? { [kind]: names } : {};
+	};
+	const moduleSchedules = (name: string) => {
+		const schedules = manifest.schedules?.filter((schedule) =>
+			schedule.id.startsWith(`${name}.`),
+		);
+		return schedules?.length ? { schedules } : {};
+	};
+	const modules: CatalogModule[] = manifest.modules.map((module) => {
+		const topics = manifest.topics
+			?.filter((topic) => topic.module === module.name)
+			.map(({ name, database, retentionDays, payload }) => ({
+				name,
+				database,
+				retentionDays,
+				payload,
+			}));
+		const subscriptions = manifest.subscriptions
+			?.filter((sub) => sub.module === module.name)
+			.map(({ name, topic, maxAttempts }) => ({ name, topic, maxAttempts }));
+		return {
+			name: module.name,
+			...moduleSchedules(module.name),
+			...(topics?.length ? { topics } : {}),
+			...(subscriptions?.length ? { subscriptions } : {}),
+			endpoints: manifest.apis
+				.filter((api) => api.module === module.name)
+				.map((api) => ({
+					name: api.name,
+					address: api.address,
+					mode: api.mode,
+					...(api.background ? { background: api.background } : {}),
+					...(api.cache ? { cache: api.cache } : {}),
+					...(api.rateLimit ? { rateLimit: api.rateLimit } : {}),
+					fingerprint: api.fingerprint,
+					...(api.expose && api.method && api.path
+						? { http: { method: api.method, path: api.path } }
+						: {}),
+				})),
+			databases: databases
+				.filter((database) => database.module === module.name)
+				.map((database) => database.name),
+			ports: ports
+				.filter((entry) => entry.module === module.name)
+				.map((entry) => entry.name),
+			repositories: owned(manifest.repositories, module.name),
+			readers: owned(manifest.readers, module.name),
+			secrets: owned(manifest.secrets, module.name),
+			...moduleResources(
+				"fileCollections",
+				manifest.fileCollections,
+				module.name,
+			),
+			...moduleResources("buckets", manifest.buckets, module.name),
+			...moduleResources("caches", manifest.caches, module.name),
+			...moduleResources("rateLimits", manifest.rateLimits, module.name),
+			...moduleResources("locks", manifest.locks, module.name),
+			...moduleResources("mailers", manifest.mailers, module.name),
+		};
+	});
 	const routes: CatalogRoute[] = manifest.apis
 		.filter((api) => api.expose && api.method && api.path)
 		.map((api) => ({
@@ -196,37 +306,46 @@ export function buildCatalog(
 		databases,
 		ports,
 		secrets: manifest.secrets.map((entry) => entry.name).sort(),
+		...(manifest.fileCollections?.length
+			? {
+					fileCollections: manifest.fileCollections
+						.map((entry) => entry.name)
+						.sort(),
+				}
+			: {}),
+		...(manifest.buckets?.length
+			? { buckets: manifest.buckets.map((entry) => entry.name).sort() }
+			: {}),
+		...(manifest.caches?.length
+			? { caches: manifest.caches.map((entry) => entry.name).sort() }
+			: {}),
+		...(manifest.rateLimits?.length
+			? { rateLimits: manifest.rateLimits.map((entry) => entry.name).sort() }
+			: {}),
+		...(manifest.locks?.length
+			? { locks: manifest.locks.map((entry) => entry.name).sort() }
+			: {}),
+		...(manifest.mailers?.length
+			? {
+					mailers: manifest.mailers.map(
+						({ name, database, senderEnv, apiKey }) => ({
+							name,
+							database,
+							senderEnv,
+							apiKey,
+						}),
+					),
+				}
+			: {}),
 		webApps: manifest.webApps.map((entry) => ({
 			name: entry.name,
 			api: entry.api,
 		})),
 		routes,
+		...(manifest.hasFileCollections
+			? { hasFileCollections: true as const }
+			: {}),
 		layout,
 	};
 	return { ...body, fingerprint: sha256(canonicalJson(body)) };
-}
-
-/** The committed catalog baseline. `telos catalog --check` diffs against it. */
-export function catalogPath(root: string): string {
-	return join(root, "telos.catalog.json");
-}
-
-/** Build the catalog and write it to `telos.catalog.json`. Returns whether the file changed. */
-export function writeCatalog(
-	root: string,
-	manifest: ApplicationManifest,
-): {
-	readonly catalog: ApplicationCatalog;
-	readonly path: string;
-	readonly changed: boolean;
-} {
-	const catalog = buildCatalog(root, manifest);
-	const path = catalogPath(root);
-	const content = `${JSON.stringify(catalog, null, "\t")}\n`;
-	const changed = !existsSync(path) || readFileSync(path, "utf8") !== content;
-	if (changed) {
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, content);
-	}
-	return { catalog, path, changed };
 }

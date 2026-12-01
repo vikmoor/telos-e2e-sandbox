@@ -3,6 +3,7 @@ import { generate } from "@telos/compiler";
 import { loadHost, SHARED_SECRETS } from "@telos/control-plane";
 import { PROJECT_SECRETS_STAGE } from "telos/platform";
 import { parseArgs } from "../args.ts";
+import { consoleReader, printConsole, projectPath } from "../console-client.ts";
 import type { Command } from "../index.ts";
 
 async function readStdin(): Promise<string> {
@@ -14,7 +15,7 @@ async function readStdin(): Promise<string> {
 }
 
 /** The value to store: typed at a hidden prompt when a terminal is attached, otherwise read from stdin so scripts can pipe it. */
-export async function readValue(name: string): Promise<string> {
+async function readValue(name: string): Promise<string> {
 	if (!process.stdin.isTTY) return readStdin();
 	const answer = await clack.password({
 		message: `Value for ${name}`,
@@ -27,17 +28,52 @@ export async function readValue(name: string): Promise<string> {
 	return String(answer);
 }
 
+const usage =
+	"Usage: telos secret <list | set <Name> | unset <Name>> [--env <name> | --project | --shared] [--workspace <slug> for hosted listing]";
+
 export const secret: Command = {
 	name: "secret",
-	summary:
-		"An environment's secrets, kept in the workspace: list | set <Name> (prompts, or reads stdin) | unset <Name>  [--env <name> | --project | --shared]",
+	summary: "List and edit local secrets or list hosted secret names",
+	help: usage,
 	async run({ root, args }) {
 		const { flags, positionals } = parseArgs(args);
 		const [subcommand, name] = positionals;
 		// --shared: host-level connections every project on the host reads when a stage has no value of its own.
 		const shared = flags.shared === "true";
 		// --project: values every environment of this project reads when it has none of its own.
-		const projectWide = flags.project === "true";
+		const projectWide =
+			flags.project === "true" ||
+			(flags.project !== undefined && flags.stage === undefined);
+		const hosted =
+			flags.workspace !== undefined ||
+			(flags.project !== undefined && flags.project !== "true") ||
+			(flags.stage !== undefined && flags.stage !== "local");
+		if (hosted) {
+			if (subcommand !== "list")
+				throw new Error("Manage hosted secrets in Telos Console.");
+			if (
+				!shared &&
+				!projectWide &&
+				(!flags.stage || flags.stage === "local" || flags.stage === "true")
+			)
+				throw new Error(
+					"Specify a hosted environment with --env, or use --project or --shared.",
+				);
+			const client = consoleReader(flags.workspace);
+			const project = shared
+				? ""
+				: projectPath(
+						root,
+						flags.project === "true" ? undefined : flags.project,
+					);
+			const path = shared
+				? "/secrets"
+				: projectWide
+					? `${project}/secrets`
+					: `${project}/environments/${encodeURIComponent(flags.stage ?? "")}/secrets`;
+			printConsole(await client.get(path));
+			return;
+		}
 		const stage = shared
 			? SHARED_SECRETS.stage
 			: projectWide
@@ -95,9 +131,7 @@ export const secret: Command = {
 				return;
 			}
 			default:
-				throw new Error(
-					"Usage: telos secret <list | set <Name> | unset <Name>> [--env <name> | --project | --shared]",
-				);
+				throw new Error(usage);
 		}
 	},
 };

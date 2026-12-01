@@ -1,10 +1,15 @@
 import type * as pulumi from "@pulumi/pulumi";
 import type { ControlRequest } from "../internal/runtime/control.ts";
 import type { InvocationResult } from "../internal/runtime/invoke.ts";
+import type { WebDelivery } from "../web/delivery.ts";
 import type { HostCheck } from "./host.ts";
 import type { DeploymentReceipt } from "./receipts.ts";
 import {
+	type BucketAccess,
+	type CacheAccess,
 	EXTERNAL_PROVIDER,
+	type ManagedInstance,
+	type ResourceAccess,
 	type ResourceBindings,
 	type ResourceInstanceRef,
 	type ResourceKind,
@@ -16,11 +21,16 @@ import {
  * this module never loads it.
  */
 
+export type FileStoragePlan = {
+	readonly legacyBuckets: readonly string[];
+};
+
 /** What `telos build` produced: provider-neutral artifacts a deployer can ship. */
 export type BuildManifest = {
 	readonly version: 1;
 	readonly application: string;
 	readonly catalogFingerprint: string;
+	readonly files?: FileStoragePlan;
 	readonly runtimes: readonly {
 		readonly name: string;
 		readonly modules: readonly string[];
@@ -28,6 +38,8 @@ export type BuildManifest = {
 		readonly entry: string;
 		readonly sha256: string;
 	}[];
+	readonly buckets?: readonly { readonly name: string }[];
+	readonly caches?: readonly { readonly name: string }[];
 	readonly databases: readonly {
 		readonly name: string;
 		/** Build-relative migrations directory. */
@@ -35,10 +47,14 @@ export type BuildManifest = {
 	}[];
 	readonly webApps: readonly {
 		readonly name: string;
-		/** Build-relative directory of static assets containing index.html. */
+		/** Build-relative asset directory. Static builds include index.html. */
 		readonly assets: string;
 		readonly api: string;
 		readonly spa: boolean;
+		readonly server?: {
+			readonly entry: string;
+			readonly delivery: WebDelivery;
+		};
 	}[];
 };
 
@@ -48,17 +64,25 @@ export type DeploymentPlan = {
 	readonly application: string;
 	readonly stage: string;
 	readonly catalogFingerprint: string;
+	readonly files?: FileStoragePlan;
 	readonly runtimes: readonly {
 		readonly name: string;
 		readonly modules: readonly string[];
 		readonly entry: string;
 		readonly sha256: string;
+		/** Run topic delivery and retention on this runtime. */
+		readonly eventWorker?: true;
+		readonly subscriptions?: readonly string[];
+		readonly schedules?: readonly string[];
+		readonly mailers?: readonly string[];
 		readonly routes: readonly {
 			readonly method: string;
 			readonly path: string;
 			readonly address: string;
 		}[];
 	}[];
+	readonly buckets?: readonly { readonly name: string }[];
+	readonly caches?: readonly { readonly name: string }[];
 	readonly databases: readonly {
 		readonly name: string;
 		readonly migrations: string;
@@ -70,6 +94,10 @@ export type DeploymentPlan = {
 		readonly assets: string;
 		readonly api: string;
 		readonly spa: boolean;
+		readonly server?: {
+			readonly entry: string;
+			readonly delivery: WebDelivery;
+		};
 		/** The runtime that serves this web app's API. */
 		readonly runtime: string;
 	}[];
@@ -96,17 +124,23 @@ export type ServiceKind = "runtime" | "webApp";
 export type ComponentKind = ResourceKind | ServiceKind;
 export const COMPONENT_PHASES: readonly ComponentKind[] = [
 	"database",
+	"bucket",
+	"cache",
 	"runtime",
 	"webApp",
 ];
 
 /** The key under which a plan, shape, receipt, or runs-on map lists each component kind. */
-export const KIND_KEYS: Readonly<
-	Record<ComponentKind, "databases" | "runtimes" | "webApps">
-> = { database: "databases", runtime: "runtimes", webApp: "webApps" };
+export const KIND_KEYS = {
+	database: "databases",
+	bucket: "buckets",
+	cache: "caches",
+	runtime: "runtimes",
+	webApp: "webApps",
+} as const satisfies Readonly<Record<ComponentKind, string>>;
 export type KindKey = (typeof KIND_KEYS)[ComponentKind];
-/** The keys that list services: `runtimes` and `webApps`. */
-export type ServiceKey = (typeof KIND_KEYS)[ServiceKind];
+/** Service keys and the legacy database key accepted by code-based settings. */
+export type ServiceKey = "runtimes" | "webApps" | "databases";
 
 /** Where named services run, by kind then name: `{ runtimes: { Reports: aws } }`. Names are only unique within a kind. */
 export type ServiceProviders<T> = {
@@ -128,14 +162,29 @@ export type DatabaseOutputs = {
 
 /** Connection details realized so far in the stage program, for the components that come after. */
 export type RealizedOutputs = {
+	readonly buckets?: Readonly<Record<string, pulumi.Output<BucketAccess>>>;
+	readonly caches?: Readonly<Record<string, pulumi.Output<CacheAccess>>>;
 	readonly databases: Readonly<Record<string, DatabaseOutputs>>;
 	readonly runtimes: Readonly<
-		Record<string, { readonly url: pulumi.Output<string> }>
+		Record<
+			string,
+			{
+				readonly url: pulumi.Output<string>;
+				readonly tracing?: "enabled" | "disabled" | "unsupported";
+				readonly files?: {
+					readonly bucket: pulumi.Output<string>;
+					readonly arn: pulumi.Output<string>;
+					readonly region: string;
+				};
+			}
+		>
 	>;
 };
 
 /** What a provider contributes for one component kind, inside the stage's Pulumi program. */
 export type RealizeContext = {
+	/** Emit structured runtime spans on deployment. */
+	readonly tracing?: boolean;
 	readonly root: string;
 	readonly stage: string;
 	readonly kind: ComponentKind;
@@ -162,6 +211,8 @@ export type RealizeContext = {
 	readonly log: (message: string) => void;
 	/** Present when the config declares previews: whether this stage is their base or one of them, and what the base recorded. */
 	readonly previews?: PreviewContext;
+	/** Ownership of a separately provisioned project resource. */
+	readonly resourceOwnerKind?: "environment" | "preview";
 	/** The stage's DNS provider, when the config names one. */
 	readonly dns?: DnsProvider;
 	/** Set when realizing an instance forked from another, for a provider that forks its kind (`Provider.forks`). */
@@ -192,10 +243,10 @@ export type PreviewContext = {
 };
 
 export type Realized = {
+	readonly buckets?: RealizedOutputs["buckets"];
+	readonly caches?: RealizedOutputs["caches"];
 	readonly databases?: Readonly<Record<string, DatabaseOutputs>>;
-	readonly runtimes?: Readonly<
-		Record<string, { readonly url: pulumi.Output<string> }>
-	>;
+	readonly runtimes?: RealizedOutputs["runtimes"];
 	readonly webApps?: Readonly<
 		Record<string, { readonly url: pulumi.Output<string> }>
 	>;
@@ -242,6 +293,8 @@ export type StageShape = {
 	readonly application: string;
 	readonly stage: string;
 	readonly runtimes: readonly { readonly name: string }[];
+	readonly buckets?: readonly { readonly name: string }[];
+	readonly caches?: readonly { readonly name: string }[];
 	readonly databases: readonly { readonly name: string }[];
 	readonly webApps: readonly { readonly name: string }[];
 	readonly secrets: readonly string[];
@@ -254,6 +307,21 @@ export type PreflightContext = {
 	readonly previews?: PreviewContext;
 };
 
+/** Inputs to a resource provisioner that manages its own lifecycle. */
+export type ManagedResourceContext = {
+	readonly project: string;
+	readonly instance: ManagedInstance;
+	readonly readSecret: (name: string) => string;
+};
+
+export type ManagedResourceProvider = {
+	up(context: ManagedResourceContext): Promise<{
+		readonly access: ResourceAccess;
+		readonly details: Readonly<Record<string, string>>;
+	}>;
+	destroy(context: ManagedResourceContext): Promise<void>;
+};
+
 /**
  * A platform that can realize some kinds of component. A provider that
  * implements `realize` contributes Pulumi resources to the stage's single
@@ -264,6 +332,10 @@ export type PreflightContext = {
 export interface Provider {
 	readonly name: string;
 	readonly supports: readonly ComponentKind[];
+	/** Provision and remove individual instances outside Pulumi. */
+	readonly managedResource?: ManagedResourceProvider;
+	/** Managed resource bindings understood by this provider's deployed runtimes. */
+	readonly runtimeResources?: readonly ("bucket" | "cache")[];
 	/** The resource kinds it can make as a copy of another instance (`RealizeContext.fork`). Must agree with `PROVIDER_PACKAGES`' `forks`. */
 	readonly forks?: readonly ResourceKind[];
 	/** Secrets this provider needs beyond the app's declared ones, given the slice it owns. */
@@ -291,6 +363,8 @@ export interface Provider {
  * by `services[kind][name]`, else `provider`; there is no third level.
  */
 export type EnvironmentConfig = {
+	/** Emit structured runtime spans on deployment. */
+	readonly tracing?: boolean;
 	readonly provider: Provider;
 	/** Who holds the environment's DNS zone, for the records shared preview ingress needs. Defaults to the main provider's own DNS (Route 53 on AWS). */
 	readonly dns?: DnsProvider;
@@ -302,7 +376,7 @@ export type EnvironmentConfig = {
 	readonly branch?: string;
 	/** Whether a push to `branch` deploys this environment. Default "manual". */
 	readonly deploy?: DeployPolicy;
-	/** Previews of this environment: set to enable them. Pull requests into `branch` and `telos preview create --from <this>` copy this environment. */
+	/** Previews of this environment: set to enable them. Pull requests into `branch` copy this environment. */
 	readonly previews?: PreviewSettings;
 };
 

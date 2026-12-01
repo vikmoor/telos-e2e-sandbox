@@ -4,6 +4,7 @@ import type { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { CLOCK_RESOURCE_KEY, TestClock } from "../clock/index.ts";
 import { databaseResourceKey } from "../database/index.ts";
+import type { EventStore } from "../events/store.ts";
 import {
 	type HostManifest,
 	openDatabase,
@@ -21,17 +22,21 @@ import {
 import { flushStoryboard } from "../internal/runtime/storyboard.ts";
 import type { JobStore } from "../jobs/store.ts";
 
+import { type TestOverride, testBindings } from "./overrides.ts";
+
 export { TestClock } from "../clock/index.ts";
+export { emailInbox } from "../email/worker.ts";
 export {
 	type ContractCases,
 	type ContractTarget,
 	contract,
-	repositoryContract,
 } from "./contract.ts";
+export { provide, type TestOverride } from "./overrides.ts";
 
 export type TestApp = {
 	/** Explicit deterministic worker control; no background polling in tests. */
 	readonly jobs: JobStore;
+	readonly events: EventStore;
 	/** Send a request to the app's HTTP surface. `json` sets a JSON body and content type. */
 	request(
 		path: string,
@@ -57,12 +62,10 @@ export type TestApp = {
 
 export type TestAppOptions = {
 	readonly root?: string;
-	/** Instances to use for declared ports, by name. Others construct their `test` adapter. */
-	readonly ports?: Readonly<Record<string, object>>;
+	/** Port adapters and secret values supplied with provide(handle, value). */
+	readonly overrides?: readonly TestOverride[];
 	/** Where the frozen clock starts. Defaults to 2026-01-01T00:00:00Z. */
 	readonly clock?: string | number | Date;
-	/** Secret values by name. Declared secrets without one resolve to `telos_test_<name>`. */
-	readonly secrets?: Readonly<Record<string, string>>;
 };
 
 function findRoot(from: string): string {
@@ -106,8 +109,7 @@ export async function createTestApp(
 		manifest,
 		mode: "test",
 		clock: testClock,
-		...(options.ports ? { ports: options.ports } : {}),
-		...(options.secrets ? { secrets: options.secrets } : {}),
+		...testBindings(options.overrides),
 	});
 	const base = "http://telos.test";
 	const request: TestApp["request"] = (path, init = {}) => {
@@ -126,6 +128,10 @@ export async function createTestApp(
 		get jobs() {
 			if (!app.jobs) throw new Error("No background commands declared.");
 			return app.jobs;
+		},
+		get events() {
+			if (!app.events) throw new Error("No event storage declared.");
+			return app.events;
 		},
 		request,
 		async json(method, path, body) {

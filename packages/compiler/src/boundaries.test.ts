@@ -88,8 +88,8 @@ describe("Milestone 3: boundaries, contract_unknown, web consumers, and degraded
 		afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 		it("enforces resource ownership, cross-module type imports, and opt-in pureDomain", () => {
-			const reportsModPath = join(workspace, "reports/reports.module.ts");
-			const shopModPath = join(workspace, "shop/shop.module.ts");
+			const reportsModPath = join(workspace, "reports/module.ts");
+			const shopModPath = join(workspace, "shop/module.ts");
 			const salesSummaryPath = join(
 				workspace,
 				"reports/features/salesSummary/salesSummary.api.ts",
@@ -107,17 +107,14 @@ describe("Milestone 3: boundaries, contract_unknown, web consumers, and degraded
 				origReportsMod
 					.replace(
 						'import { defineModule } from "telos/module";',
-						'import { defineModule } from "telos/module";\nimport shop from "~shop/shop.module.ts";',
+						'import { defineModule } from "telos/module";\nimport shop from "~shop/module.ts";',
 					)
-					.replace(
-						'name: "reports",',
-						'name: "reports",\n\tdependsOn: [shop],',
-					),
+					.replace('name: "reports"', 'name: "reports",\n\tdependsOn: [shop],'),
 			);
 			writeFileSync(
 				shopModPath,
 				origShopMod.replace(
-					'name: "shop",',
+					'name: "shop"',
 					'name: "shop",\n\tpureDomain: true,',
 				),
 			);
@@ -126,11 +123,11 @@ describe("Milestone 3: boundaries, contract_unknown, web consumers, and degraded
 			// 1. Direct import of another module's repository (even though shop IS in dependsOn!) must fail.
 			writeFileSync(
 				salesSummaryPath,
-				`import { api } from "telos/api";
+				`import { query } from "telos/api";
 import { orderRepository } from "~shop/database/repositories/orders.repository.ts";
 
-export const salesSummary = api(
-	{ mode: "query", expose: true, method: "GET", path: "/reports/sales" },
+export const salesSummary = query(
+	{ http: { method: "GET", path: "/reports/sales" } },
 	async () => {
 		const order = await orderRepository.find("none");
 		return { placedOrders: order ? 1 : 0, cancelledOrders: 0, revenueCents: 0 };
@@ -147,17 +144,17 @@ export const salesSummary = api(
 			writeFileSync(
 				reportsModPath,
 				origReportsMod.replace(
-					'name: "reports",',
+					'name: "reports"',
 					'name: "reports",\n\tdependsOn: [],',
 				),
 			);
 			writeFileSync(
 				salesSummaryPath,
-				`import { api } from "telos/api";
+				`import { query } from "telos/api";
 import type { OrderSummary } from "~shop/domain/order.ts";
 
-export const salesSummary = api(
-	{ mode: "query", expose: true, method: "GET", path: "/reports/sales" },
+export const salesSummary = query(
+	{ http: { method: "GET", path: "/reports/sales" } },
 	async (): Promise<{
 		readonly placedOrders: number;
 		readonly cancelledOrders: number;
@@ -176,12 +173,9 @@ export const salesSummary = api(
 				origReportsMod
 					.replace(
 						'import { defineModule } from "telos/module";',
-						'import { defineModule } from "telos/module";\nimport shop from "~shop/shop.module.ts";',
+						'import { defineModule } from "telos/module";\nimport shop from "~shop/module.ts";',
 					)
-					.replace(
-						'name: "reports",',
-						'name: "reports",\n\tdependsOn: [shop],',
-					),
+					.replace('name: "reports"', 'name: "reports",\n\tdependsOn: [shop],'),
 			);
 
 			// 3. Impure import inside pureDomain module's domain/ must fail in design mode!
@@ -235,16 +229,13 @@ export const salesSummary = api(
 			// Anchor listOrders with explicit output so renaming customerEmail propagates to ~telos/browser!
 			writeFileSync(
 				listOrdersPath,
-				`import { api, type } from "telos/api";
+				`import { query, type } from "telos/api";
 import type { OrderStatus, OrderSummary } from "~shop/domain/order.ts";
 import { listOrdersReader } from "./listOrders.reader.ts";
 
-export const listOrders = api(
+export const listOrders = query(
 	{
-		mode: "query",
-		expose: true,
-		method: "GET",
-		path: "/orders",
+		http: { method: "GET", path: "/orders" },
 		input: type<{ readonly status?: OrderStatus }>(),
 		output: type<{ readonly orders: readonly OrderSummary[] }>(),
 	},
@@ -284,12 +275,11 @@ export const listOrders = api(
 			});
 			writeFileSync(
 				join(workspace, "shop/features/applyCoupon/applyCoupon.api.ts"),
-				`import { api, type, unimplemented } from "telos/api";
+				`import { command, type, unimplemented } from "telos/api";
 import type { Order } from "~shop/domain/order.ts";
 
-export const applyCoupon = api(
+export const applyCoupon = command(
 	{
-		mode: "command",
 		input: type<{ orderId: string; code: string }>(),
 		output: type<Order>(),
 		errors: ["invalidCoupon"],
@@ -297,20 +287,6 @@ export const applyCoupon = api(
 	unimplemented(),
 );
 `,
-			);
-			const shopModPath = join(workspace, "shop/shop.module.ts");
-			const savedShopMod = readFileSync(shopModPath, "utf8");
-			writeFileSync(
-				shopModPath,
-				savedShopMod
-					.replace(
-						'import { announceOrder } from "./features/announceOrder/announceOrder.api.ts";',
-						'import { announceOrder } from "./features/announceOrder/announceOrder.api.ts";\nimport { applyCoupon } from "./features/applyCoupon/applyCoupon.api.ts";',
-					)
-					.replace(
-						"\t\tannounceOrder,",
-						"\t\tannounceOrder,\n\t\tapplyCoupon,",
-					),
 			);
 
 			try {
@@ -324,7 +300,11 @@ export const applyCoupon = api(
 				expect(existsSync(join(workspace, ".telos", "gen"))).toBe(false);
 
 				// Running an existing PGlite integration test via `telos test --design` succeeds even though applyCoupon is unimplemented!
-				const output = execFileSync(
+				writeFileSync(
+					join(workspace, "vitest.config.mjs"),
+					'export default { test: { reporters: ["json"], outputFile: "vitest-result.json" } };',
+				);
+				execFileSync(
 					"bun",
 					[
 						cliEntry,
@@ -334,9 +314,19 @@ export const applyCoupon = api(
 					],
 					{ cwd: workspace, encoding: "utf8" },
 				);
-				expect(output).toContain("createProduct.test.ts");
+				const report = JSON.parse(
+					readFileSync(join(workspace, "vitest-result.json"), "utf8"),
+				) as { testResults: { name: string; status: string }[] };
+				expect(report.testResults).toEqual([
+					expect.objectContaining({
+						name: join(
+							workspace,
+							"shop/features/createProduct/createProduct.test.ts",
+						),
+						status: "passed",
+					}),
+				]);
 			} finally {
-				writeFileSync(shopModPath, savedShopMod);
 				rmSync(join(workspace, "shop/features/applyCoupon"), {
 					recursive: true,
 					force: true,

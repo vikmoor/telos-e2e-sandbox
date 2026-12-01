@@ -10,13 +10,16 @@ import {
 	type DeployOrigin,
 	decodeReceipt,
 	type EnvironmentConfig,
+	KIND_KEYS,
 	type Provider,
 	type ProviderSpec,
 	previewBaseProblem,
 	previewNameProblem,
 	previewRepairProblem,
 	previewSourceProblem,
+	RESOURCE_KINDS,
 	type ReceiptDatabase,
+	type ResourceKind,
 	readPlacement,
 	type SourceIdentity,
 	sourceIdentity,
@@ -24,7 +27,7 @@ import {
 	type TelosConfig,
 	targetLabel,
 } from "telos/platform";
-import { bindDatabases } from "./bind-databases.ts";
+import { bindResources } from "./bind-databases.ts";
 import { loadConfig, loadHost } from "./config.ts";
 import { localHost, stageDirectory } from "./local-host.ts";
 import { previewContext, previewRecord, updatePreview } from "./previews.ts";
@@ -34,7 +37,7 @@ import {
 	providerForComponent,
 	stageProgram,
 } from "./program.ts";
-import type { BoundDatabase, ResourceRunner } from "./resources.ts";
+import type { BoundResource, ResourceRunner } from "./resources.ts";
 import { confirmTarget, removalRoute, scopeFor, stageTarget } from "./scope.ts";
 import { secretReader, stageSecrets } from "./secrets.ts";
 import { openStack } from "./stack.ts";
@@ -53,7 +56,7 @@ type DeployStageOptions = {
 	readonly build: BuildManifest;
 	readonly buildDirectory: string;
 	readonly log?: (message: string) => void;
-	/** Use this config instead of the root's telos.config.ts, for apps deployed from a package. */
+	/** Supply explicit configuration for a programmatic deployment. */
 	readonly config?: TelosConfig;
 	/** For a console deploy: its run, commit, and the two revisions of its frozen settings, recorded on the receipt. */
 	readonly execution?: {
@@ -163,6 +166,18 @@ async function prepareDeploy(options: DeployStageOptions, log: Log) {
 	const before = await host.records.getReceipt(plan.application, options.stage);
 	const assignments = assignProviders(entry, plan);
 	const whole = wholeStageProvider(assignments);
+	if (!whole)
+		for (const { provider, kinds } of assignments) {
+			if (!kinds.includes("runtime")) continue;
+			for (const [kind, declared] of [
+				["bucket", plan.buckets],
+				["cache", plan.caches],
+			] as const)
+				if (declared?.length && !provider.runtimeResources?.includes(kind))
+					throw new Error(
+						`Runtime provider "${provider.name}" cannot use managed ${kind} bindings.`,
+					);
+		}
 	const secrets = await stageSecrets(host, scope, plan, assignments);
 	const origin = {
 		...(options.origin && options.origin !== "branch"
@@ -222,18 +237,23 @@ async function prepareDeploy(options: DeployStageOptions, log: Log) {
 			},
 		);
 	}
-	const bound = whole
-		? []
-		: await bindDatabases({
-				root: options.root,
-				host,
-				project: plan.application,
-				scope,
-				declared: plan.databases.map((database) => database.name),
-				...(options.runner ? { runner: options.runner } : {}),
-				...(options.materialize ? { materialize: options.materialize } : {}),
-				log,
-			});
+	const bound: BoundResource[] = [];
+	if (!whole)
+		for (const kind of RESOURCE_KINDS) {
+			bound.push(
+				...(await bindResources({
+					root: options.root,
+					host,
+					project: plan.application,
+					scope,
+					kind,
+					declared: (plan[KIND_KEYS[kind]] ?? []).map(({ name }) => name),
+					...(options.runner ? { runner: options.runner } : {}),
+					...(options.materialize ? { materialize: options.materialize } : {}),
+					log,
+				})),
+			);
+		}
 	const previews = await previewContext(loaded, host, plan.application, scope);
 	return {
 		host,
@@ -380,7 +400,21 @@ async function applyDeploy(
 			...common,
 			entry,
 			databases: Object.fromEntries(
-				bound.map((database) => [database.declared, database.access]),
+				bound.flatMap(({ declared, access }) =>
+					!("kind" in access) ? [[declared, access]] : [],
+				),
+			),
+			buckets: Object.fromEntries(
+				bound.flatMap(({ declared, access }) =>
+					"kind" in access && access.kind === "s3" ? [[declared, access]] : [],
+				),
+			),
+			caches: Object.fromEntries(
+				bound.flatMap(({ declared, access }) =>
+					"kind" in access && access.kind === "upstash"
+						? [[declared, access]]
+						: [],
+				),
 			),
 			...(previews ? { previews } : {}),
 		}),
@@ -482,11 +516,26 @@ function receiptFromOutputs(
 	plan: DeploymentPlan,
 	entry: EnvironmentConfig,
 	outputs: Outputs,
-	bound: readonly BoundDatabase[],
+	bound: readonly BoundResource[],
 ): Omit<DeploymentReceipt, "target"> {
-	const resourceOf = (declared: string) =>
-		bound.find((database) => database.declared === declared);
-	const providerOfInstance = (database: BoundDatabase) =>
+	const resourceOf = (kind: ResourceKind, declared: string) =>
+		bound.find(
+			(resource) =>
+				resource.answeredBy.kind === kind && resource.declared === declared,
+		);
+	const recordBinding = (kind: ResourceKind, name: string) => {
+		const resource = resourceOf(kind, name);
+		if (!resource)
+			throw new Error(`${kind} ${name} was deployed without a bound resource.`);
+		return {
+			name,
+			provider: providerOfInstance(resource),
+			resource: resource.resource,
+			instance: resource.answeredBy,
+			generation: resource.instance.generation,
+		};
+	};
+	const providerOfInstance = (database: BoundResource) =>
 		readPlacement(database.instance.provider)?.provider ?? "?";
 	const text = (name: string): string | undefined => {
 		const value = outputs[name]?.value;
@@ -519,13 +568,29 @@ function receiptFromOutputs(
 		catalogFingerprint: plan.catalogFingerprint,
 		runtimes: plan.runtimes.map((runtime) => {
 			const url = text(OUTPUT.runtimeUrl(runtime.name));
+			const tracing = text(OUTPUT.runtimeTracing(runtime.name));
 			return {
 				name: runtime.name,
 				sha256: runtime.sha256,
+				...(tracing === "enabled" ||
+				tracing === "disabled" ||
+				tracing === "unsupported"
+					? { tracing }
+					: {}),
 				...(url ? { url } : {}),
 				provider: providerForComponent(entry, "runtime", runtime.name).name,
 			};
 		}),
+		...(plan.buckets?.length
+			? {
+					buckets: plan.buckets.map(({ name }) =>
+						recordBinding("bucket", name),
+					),
+				}
+			: {}),
+		...(plan.caches?.length
+			? { caches: plan.caches.map(({ name }) => recordBinding("cache", name)) }
+			: {}),
 		databases: plan.databases.map((database) => {
 			let applied: readonly string[] = [];
 			try {
@@ -536,7 +601,7 @@ function receiptFromOutputs(
 			} catch {
 				applied = [];
 			}
-			const resource = resourceOf(database.name);
+			const resource = resourceOf("database", database.name);
 			// Every declared database is bound before the stack runs (`accessBindings` refuses otherwise).
 			if (!resource)
 				throw new Error(

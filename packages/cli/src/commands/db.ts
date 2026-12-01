@@ -3,7 +3,11 @@ import { generate } from "@telos/compiler";
 import { openDatabase } from "telos/internal/host";
 import { parseArgs } from "../args.ts";
 import type { Command } from "../index.ts";
-import { planMigration, writeMigration } from "../migrations.ts";
+import {
+	checkMigrations,
+	planMigration,
+	writeMigration,
+} from "../migrations.ts";
 
 function pickDatabase<T extends { readonly name: string }>(
 	databases: readonly T[],
@@ -28,10 +32,10 @@ export const db: Command = {
 	name: "db",
 	summary:
 		"Database commands: migrate | make-migration <name> | check  [--database Name]",
-	async run({ root, args }) {
+	async run({ root, args, generated }) {
 		const { flags, positionals } = parseArgs(args);
 		const [subcommand, ...rest] = positionals;
-		const { manifest } = generate(root);
+		const manifest = generated ?? generate(root).manifest;
 		switch (subcommand) {
 			case "migrate": {
 				for (const database of manifest.databases) {
@@ -67,24 +71,27 @@ export const db: Command = {
 				return;
 			}
 			case "check": {
-				let drift = false;
-				for (const database of manifest.databases) {
-					const plan = await planMigration(root, database);
-					if (plan.statements.length === 0) {
-						console.log(`${database.name}: schema and migrations agree`);
+				const checks = await checkMigrations(root, manifest.databases);
+				for (const check of checks) {
+					const { database } = check;
+					if (check.status === "error") {
+						console.error(
+							`${database}: could not check migrations: ${check.detail}`,
+						);
 						continue;
 					}
-					drift = true;
-					console.log(
-						`${database.name}: schema has changes no migration captures:`,
-					);
-					for (const statement of plan.statements)
+					if (check.status === "ok") {
+						console.log(`${database}: schema and migrations agree`);
+						continue;
+					}
+					console.log(`${database}: schema has changes no migration captures:`);
+					for (const statement of check.statements)
 						console.log(`  ${statement}`);
 					console.log(
-						`  run: telos db make-migration <name>${manifest.databases.length > 1 ? ` --database ${database.name}` : ""}`,
+						`  run: telos db make-migration <name>${manifest.databases.length > 1 ? ` --database ${database}` : ""}`,
 					);
 				}
-				if (drift) process.exitCode = 1;
+				if (checks.some((check) => check.status !== "ok")) process.exitCode = 1;
 				return;
 			}
 			default:

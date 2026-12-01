@@ -39,9 +39,8 @@ export function portResourceKey(name: string): string {
 
 /**
  * Declare a port: a named slot for one implementation of an interface,
- * chosen by the environment the app runs in. Export it and register it in a
- * module's `ports` array. The host constructs one adapter per process, and tests can
- * substitute an instance through `createTestApp({ ports })`.
+ * chosen by the environment the app runs in. Export it for module discovery. The host constructs one adapter per process, and tests can
+ * substitute an instance through `createTestApp({ overrides })`.
  *
  * Application code imports the handle and calls it directly, the same way it
  * uses a `database()` handle. Keep heavy adapters behind a dynamic import
@@ -110,7 +109,7 @@ export async function constructPort<T extends object>(
 					return async () => {
 						throw new ApiError(
 							"unimplemented",
-							`Port "${name}.${String(property)}" is not implemented yet. Pass a test double (e.g. recordingPort()) via useTestApp({ ports: { ${name}: ... } }).`,
+							`Port "${name}.${String(property)}" is not implemented yet. Pass a test double with provide(portHandle, adapter) in useTestApp({ overrides }).`,
 							{ status: 501 },
 						);
 					};

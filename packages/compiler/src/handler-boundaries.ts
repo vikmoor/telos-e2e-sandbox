@@ -3,7 +3,7 @@ import { type DependencyRoot, walkValueDependencies } from "./dependencies.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { factoryOf, symbolAt } from "./symbols.ts";
 
-/** Handler ownership follows registered api() arguments, not filenames or folders. */
+/** Handler ownership follows registered operation arguments, not filenames or folders. */
 export function checkHandlerBoundaries(
 	program: ts.Program,
 	endpoints: ReadonlyMap<string, ts.CallExpression>,
@@ -43,7 +43,7 @@ export function checkHandlerBoundaries(
 		{ call: ts.CallExpression; address: string }
 	>();
 	for (const [address, call] of endpoints) {
-		const argument = call.arguments[1];
+		const argument = call.arguments.at(-1);
 		if (!argument) continue;
 		const handler = implementation(argument);
 		if (!handler) continue;
@@ -60,7 +60,7 @@ export function checkHandlerBoundaries(
 	// Separate traversals preserve ownership even when endpoints share helpers.
 	for (const root of roots) {
 		walkValueDependencies(program, [root], (node, label) => {
-			// Calling an api() wrapper preserves runtime policy. Do not enter its private handler.
+			// Calling an operation wrapper preserves runtime policy. Do not enter its private handler.
 			if (
 				ts.isCallExpression(node) &&
 				factoryOf(program, node) === "api" &&

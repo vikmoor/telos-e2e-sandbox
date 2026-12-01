@@ -3,15 +3,29 @@ import ts from "typescript";
 export const factories = {
 	defineApplication: "app",
 	defineModule: "module",
-	api: "api",
+	query: "api",
+	command: "api",
+	rawHttp: "api",
+	schedule: "schedules",
 	database: "database",
+	bucket: "bucket",
+	fileCollection: "files",
+	auditLog: "audit",
+	cache: "cache",
+	rateLimit: "coordination",
+	lock: "coordination",
+	mailer: "email",
 	port: "port",
 	repository: "repository",
 	reader: "reader",
 	secret: "secret",
+	topic: "events",
+	subscription: "events",
 	webApp: "web",
 } as const;
-export type Factory = keyof typeof factories;
+export type Factory =
+	| Exclude<keyof typeof factories, "query" | "command" | "rawHttp">
+	| "api";
 
 export function unalias(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
 	return symbol.flags & ts.SymbolFlags.Alias
@@ -39,10 +53,24 @@ export function factoryOf(
 ): Factory | undefined {
 	const checker = program.getTypeChecker();
 	const actual = symbolAt(checker, node.expression);
-	if (!actual || !(actual.name in factories)) return undefined;
-	const name = actual.name as Factory;
+	if (!actual || !Object.hasOwn(factories, actual.name)) return undefined;
+	const name = actual.name as keyof typeof factories;
+	if (actual !== packageExport(program, node, `telos/${factories[name]}`, name))
+		return undefined;
+	if (name === "query" || name === "command" || name === "rawHttp")
+		return "api";
+	return name;
+}
+
+export function packageExport(
+	program: ts.Program,
+	node: ts.Node,
+	specifier: string,
+	name: string,
+): ts.Symbol | undefined {
+	const checker = program.getTypeChecker();
 	const module = ts.resolveModuleName(
-		`telos/${factories[name]}`,
+		specifier,
 		node.getSourceFile().fileName,
 		program.getCompilerOptions(),
 		ts.sys,
@@ -54,7 +82,7 @@ export function factoryOf(
 		checker
 			.getExportsOfModule(moduleSymbol)
 			.find((entry) => entry.name === name);
-	return expected && actual === unalias(checker, expected) ? name : undefined;
+	return expected && unalias(checker, expected);
 }
 
 /** Check whether a call invokes a specific helper exported from `telos/api` (such as `type` or `unimplemented`). */

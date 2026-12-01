@@ -1,12 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
-import { relative } from "node:path";
 import {
-	type ApplicationCatalog,
 	buildCatalog,
 	buildModel,
-	catalogPath,
+	compileApplication,
 	generate,
-	writeCatalog,
 } from "@telos/compiler";
 import { REQUIREMENTS_STAGE, WORKER_PROTOCOL } from "telos/platform";
 import { parseArgs } from "../args.ts";
@@ -16,11 +12,19 @@ import type { Command } from "../index.ts";
 export const catalog: Command = {
 	name: "catalog",
 	summary:
-		"Write the catalog baseline to telos.catalog.json; --check diffs against it, --json prints it",
+		"Print the compiled application catalog; --json prints the full inventory",
+	help: "Usage: telos catalog [--json]",
 	async run({ root, args }) {
-		const { flags } = parseArgs(args);
-		const { manifest } = generate(root);
+		const { flags, positionals } = parseArgs(args);
+		if (
+			positionals.length ||
+			Object.keys(flags).some((flag) => !["json", "record"].includes(flag))
+		)
+			throw new Error(
+				"Usage: telos catalog [--json]. To compare revisions, use telos diff --against <git-ref>.",
+			);
 		if (flags.record === "true") {
+			const { manifest } = generate(root);
 			const snapshot = runnerSnapshot();
 			const host = runnerHost();
 			if (!snapshot || !host || snapshot.project !== manifest.app.name)
@@ -58,33 +62,11 @@ export const catalog: Command = {
 			);
 			return;
 		}
-		if (flags.check === "true") {
-			const path = catalogPath(root);
-			if (!existsSync(path)) {
-				throw new Error(
-					`No baseline at ${relative(root, path)}. Run \`telos catalog\` and commit it.`,
-				);
-			}
-			const baseline = JSON.parse(
-				readFileSync(path, "utf8"),
-			) as ApplicationCatalog;
-			const changes = diffCatalog(baseline, buildCatalog(root, manifest));
-			if (changes.length === 0) {
-				console.log(`catalog matches ${relative(root, path)}`);
-				return;
-			}
-			console.log(`catalog differs from ${relative(root, path)}:`);
-			for (const change of changes) console.log(`  ${change}`);
-			console.log("  run: telos catalog   (to accept these changes)");
-			process.exitCode = 1;
-			return;
-		}
-		const result = writeCatalog(root, manifest);
+		const built = buildCatalog(root, compileApplication(root));
 		if (flags.json === "true") {
-			console.log(JSON.stringify(result.catalog, null, "\t"));
+			console.log(JSON.stringify(built, null, "\t"));
 			return;
 		}
-		const { catalog: built } = result;
 		console.log(
 			`${built.application}  fingerprint ${built.fingerprint.slice(0, 12)}`,
 		);
@@ -98,7 +80,16 @@ export const catalog: Command = {
 					: "",
 				module.readers.length ? `readers: ${module.readers.join(", ")}` : "",
 				module.ports.length ? `ports: ${module.ports.join(", ")}` : "",
+				module.buckets?.length ? `buckets: ${module.buckets.join(", ")}` : "",
+				module.caches?.length ? `caches: ${module.caches.join(", ")}` : "",
+				module.mailers?.length ? `mailers: ${module.mailers.join(", ")}` : "",
 				module.secrets.length ? `secrets: ${module.secrets.join(", ")}` : "",
+				module.topics?.length
+					? `topics: ${module.topics.map(({ name }) => name).join(", ")}`
+					: "",
+				module.subscriptions?.length
+					? `subscriptions: ${module.subscriptions.map(({ name }) => name).join(", ")}`
+					: "",
 			].filter(Boolean);
 			console.log(
 				`  module ${module.name}${owns.length ? `  ${owns.join("; ")}` : ""}`,
@@ -113,6 +104,8 @@ export const catalog: Command = {
 			}
 		}
 		for (const entry of built.webApps) console.log(`  web app ${entry.name}`);
+		for (const runtime of built.layout.runtimes)
+			console.log(`  runtime ${runtime.name} (${runtime.modules.join(", ")})`);
 		for (const entry of built.ports) {
 			console.log(
 				`  port ${entry.name}${entry.module ? `  (${entry.module})` : ""}`,
@@ -123,46 +116,5 @@ export const catalog: Command = {
 				`  database ${database.name}  ${database.migrations.length} migration(s)  ${database.fingerprint.slice(0, 12)}`,
 			);
 		}
-		console.log(
-			`  ${result.changed ? "wrote" : "unchanged"} ${relative(root, result.path)}`,
-		);
 	},
 };
-
-function flatten(
-	value: unknown,
-	path = "",
-	out: Map<string, string> = new Map(),
-): Map<string, string> {
-	if (Array.isArray(value)) {
-		for (const [index, item] of value.entries())
-			flatten(item, `${path}[${index}]`, out);
-	} else if (value && typeof value === "object") {
-		for (const [key, item] of Object.entries(value))
-			flatten(item, path ? `${path}.${key}` : key, out);
-	} else {
-		out.set(path, JSON.stringify(value));
-	}
-	return out;
-}
-
-/** Leaf-level differences between two catalogs, ignoring the fingerprints that summarize them. */
-export function diffCatalog(
-	baseline: ApplicationCatalog,
-	current: ApplicationCatalog,
-): string[] {
-	const before = flatten(baseline);
-	const after = flatten(current);
-	const changes: string[] = [];
-	for (const [path, value] of after) {
-		if (path.endsWith("fingerprint")) continue;
-		if (!before.has(path)) changes.push(`+ ${path} = ${value}`);
-		else if (before.get(path) !== value)
-			changes.push(`~ ${path}: ${before.get(path)} -> ${value}`);
-	}
-	for (const [path, value] of before) {
-		if (path.endsWith("fingerprint")) continue;
-		if (!after.has(path)) changes.push(`- ${path} = ${value}`);
-	}
-	return changes;
-}

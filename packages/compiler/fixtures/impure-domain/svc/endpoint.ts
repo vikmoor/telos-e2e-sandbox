@@ -1,4 +1,4 @@
-import { api } from "telos/api";
+import { query } from "telos/api";
 import { thing } from "./domain/thing.ts";
 
-export const x = api({ mode: "query" }, async () => JSON.stringify(thing(1)));
+export const x = query({}, async () => JSON.stringify(thing(1)));

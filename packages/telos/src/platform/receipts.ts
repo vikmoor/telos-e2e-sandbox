@@ -2,8 +2,8 @@ import type { ProviderSummary } from "./contract.ts";
 import { decodePreviewRecord, type PreviewRecord } from "./previews.ts";
 import {
 	filedAt,
-	isResourceKind,
 	type ResourceInstanceRef,
+	type ResourceKind,
 	type ResourceRecord,
 } from "./resources.ts";
 import { isTarget, type Target, targetLabel, targetStage } from "./targets.ts";
@@ -60,10 +60,13 @@ export type DeploymentReceipt = {
 	readonly runtimes: readonly {
 		readonly name: string;
 		readonly sha256: string;
+		readonly tracing?: "enabled" | "disabled" | "unsupported";
 		readonly url?: string;
 		readonly provider?: string;
 	}[];
 	readonly databases: readonly ReceiptDatabase[];
+	readonly buckets?: readonly ReceiptDatabase[];
+	readonly caches?: readonly ReceiptDatabase[];
 	readonly webApps: readonly {
 		readonly name: string;
 		readonly url?: string;
@@ -95,10 +98,10 @@ export type AccessDrift = {
 
 /** Compare each database's deployed access with what its record names now; stage-realized databases are left out. */
 export function accessDrift(
-	receipt: { readonly databases: readonly ReceiptDatabase[] },
+	receipt: Pick<DeploymentReceipt, "databases" | "buckets" | "caches">,
 	instances: readonly ResourceRecord[],
 ): readonly AccessDrift[] {
-	return receipt.databases.flatMap((database): AccessDrift[] => {
+	return receiptResources(receipt).flatMap((database): AccessDrift[] => {
 		const instance = database.instance;
 		if (!instance) return [];
 		const record = instances.find((candidate) => filedAt(candidate, instance));
@@ -130,12 +133,12 @@ export function accessDrift(
 export function accessProblem(stage: string, drift: AccessDrift): string {
 	const what =
 		drift.database === drift.resource
-			? `database ${drift.database}`
-			: `database ${drift.database} (${drift.resource})`;
+			? `${drift.instance.kind} ${drift.database}`
+			: `${drift.instance.kind} ${drift.database} (${drift.resource})`;
 	const where = targetStage(drift.instance.owner);
 	switch (drift.access) {
 		case "uncertain":
-			return `What the deployed application of ${stage} reaches through ${what} in ${where} cannot be confirmed: the database was provisioned again and that did not complete (or is in progress). It is confirmed once the instance is ready and ${stage} is deployed again.`;
+			return `What the deployed application of ${stage} reaches through ${what} in ${where} cannot be confirmed: the ${drift.instance.kind} was provisioned again and that did not complete (or is in progress). It is confirmed once the instance is ready and ${stage} is deployed again.`;
 		case "unknown":
 			return `The database this deploy of ${stage} used, ${what} in ${where}, is no longer on record. Deploy ${stage} again.`;
 		default:
@@ -164,27 +167,29 @@ const strings = (value: unknown): boolean =>
 	Array.isArray(value) && value.every((entry) => typeof entry === "string");
 
 /** Why a stored receipt database is not in the current shape, or undefined when it is. */
-function receiptDatabaseProblem(database: unknown): string | undefined {
+function receiptResourceProblem(
+	database: unknown,
+	kind: ResourceKind,
+): string | undefined {
 	const entry = (database ?? {}) as Partial<Record<string, unknown>>;
 	if (typeof entry.name !== "string" || typeof entry.resource !== "string")
-		return "a database names no resource";
+		return `a ${kind} names no resource`;
 	if (
 		(entry.applied !== undefined && !strings(entry.applied)) ||
 		!optional(entry.provider, "string")
 	)
-		return `database ${entry.name} records its migrations or provider in another shape`;
+		return `${kind} ${entry.name} records its migrations or provider in another shape`;
 	if (entry.realizedBy === "stage")
 		return entry.instance === undefined && entry.generation === undefined
 			? undefined
-			: `database ${entry.name} is both realized by the stage and answered by an instance`;
+			: `${kind} ${entry.name} is both realized by the stage and answered by an instance`;
 	const instance = (entry.instance ?? {}) as Partial<Record<string, unknown>>;
-	return typeof instance.kind === "string" &&
-		isResourceKind(instance.kind) &&
+	return instance.kind === kind &&
 		typeof instance.name === "string" &&
 		isTarget(instance.owner) &&
 		typeof entry.generation === "string"
 		? undefined
-		: `database ${entry.name} names no instance and access generation`;
+		: `${kind} ${entry.name} names no instance and access generation`;
 }
 
 /**
@@ -266,7 +271,19 @@ function storedReceiptProblem(
 		return "it lists no runtimes";
 	if (!entriesWith(receipt.webApps, ["name"])) return "it lists no web apps";
 	if (!Array.isArray(receipt.databases)) return "it lists no databases";
-	return receipt.databases.map(receiptDatabaseProblem).find(Boolean);
+	for (const [kind, entries] of [
+		["database", receipt.databases],
+		["bucket", receipt.buckets],
+		["cache", receipt.caches],
+	] as const) {
+		if (entries === undefined) continue;
+		if (!Array.isArray(entries)) return `its ${kind} bindings are not a list`;
+		const problem = entries
+			.map((entry) => receiptResourceProblem(entry, kind))
+			.find(Boolean);
+		if (problem) return problem;
+	}
+	return undefined;
 }
 
 /** Read a stored receipt; every host reads through here. Any other shape is refused. */
@@ -321,4 +338,15 @@ export function previewRecordsWithReceipts(
 		return preview ? [preview] : [];
 	});
 	return [...records, ...read];
+}
+
+/** Every resource binding recorded by a deployment. Older receipts omit buckets and caches. */
+export function receiptResources(
+	receipt: Pick<DeploymentReceipt, "databases" | "buckets" | "caches">,
+): readonly ReceiptDatabase[] {
+	return [
+		...receipt.databases,
+		...(receipt.buckets ?? []),
+		...(receipt.caches ?? []),
+	];
 }

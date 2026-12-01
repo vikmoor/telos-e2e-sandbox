@@ -1,13 +1,10 @@
-import { api, fail, ok } from "telos/api";
+import { command, fail, ok } from "telos/api";
 import { noteRepository } from "~notes/database/repositories/notes.repository.ts";
 import { validateTitle } from "~notes/domain/note.ts";
 
-export const update = api(
+export const update = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "PATCH",
-		path: "/notes/:id",
+		http: { method: "PATCH", path: "/notes/:id" },
 		errors: { noteNotFound: 404, titleRequired: 422 },
 	},
 	async (input: {

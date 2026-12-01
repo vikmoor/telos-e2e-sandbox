@@ -107,7 +107,9 @@ export async function materializeProvider(
 ): Promise<Provider | DnsProvider> {
 	const { where } = options;
 	const { provider: name, options: raw } = placementOf(entry, where);
-	const reference = connectionReference(name, raw);
+	const reference =
+		connectionReference(name, raw) ??
+		(name === "upstash" && raw.email === undefined ? "upstash" : undefined);
 	const { connection: _connection, account: _account, ...rest } = raw;
 	let resolved: Record<string, unknown> = reference ? rest : { ...raw };
 	if (reference) {
@@ -140,6 +142,9 @@ export async function materializeProvider(
 			resolved = {
 				...rest,
 				[definition.option]: connectionSecretName(record.id),
+				...(name === "upstash" && record.credential.email
+					? { email: record.credential.email }
+					: {}),
 			};
 		} else
 			throw new Error(
@@ -216,6 +221,7 @@ export async function materializeConfig(
 			environments[environment] = {
 				provider: unmaterialized(environment, spec.provider),
 				...(spec.bindings ? { bindings: spec.bindings } : {}),
+				...(spec.tracing !== undefined ? { tracing: spec.tracing } : {}),
 				...(spec.branch ? { branch: spec.branch } : {}),
 				...(spec.deploy ? { deploy: spec.deploy } : {}),
 				...(spec.previews ? { previews: spec.previews } : {}),
@@ -256,8 +262,8 @@ export async function materializeConfig(
 			>;
 		} = {};
 		for (const kind of COMPONENT_PHASES) {
-			// Databases are resources of their own; a document lists none.
-			if (kind === "database") continue;
+			// Resource instances are configured independently of service placements.
+			if (kind !== "runtime" && kind !== "webApp") continue;
 			const key = KIND_KEYS[kind];
 			for (const [service, placed] of Object.entries(
 				spec.services?.[key] ?? {},
@@ -284,6 +290,7 @@ export async function materializeConfig(
 			...(dns ? { dns } : {}),
 			...(Object.keys(services).length > 0 ? { services } : {}),
 			...(spec.bindings ? { bindings: spec.bindings } : {}),
+			...(spec.tracing !== undefined ? { tracing: spec.tracing } : {}),
 			...(spec.branch ? { branch: spec.branch } : {}),
 			...(spec.deploy ? { deploy: spec.deploy } : {}),
 			...(spec.previews ? { previews: spec.previews } : {}),

@@ -1,9 +1,9 @@
 import { PGlite } from "@electric-sql/pglite";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AnyApiEndpoint,
 	type ApiContract,
-	api,
+	command,
 	fail,
 	ok,
 } from "../api/index.ts";
@@ -57,8 +57,8 @@ afterAll(() => client.close());
 
 it("validates at acceptance and execution, without executing during enqueue", async () => {
 	let calls = 0;
-	const endpoint = api(
-		{ mode: "command", background: {} },
+	const endpoint = command(
+		{ background: {} },
 		async (input: { quantity: number }) => {
 			calls++;
 			return input.quantity;
@@ -81,7 +81,7 @@ it("validates at acceptance and execution, without executing during enqueue", as
 });
 
 it("deduplicates concurrent submissions and rejects conflicting payloads", async () => {
-	register(api({ mode: "command" }, async () => 1));
+	register(command({}, async () => 1));
 	const receipts = await Promise.all(
 		Array.from({ length: 5 }, () =>
 			enqueue(contract, { quantity: 2 }, { key: "shipment-1" }),
@@ -97,7 +97,7 @@ it("deduplicates concurrent submissions and rejects conflicting payloads", async
 it("retries unexpected failures with backoff and exposes job context", async () => {
 	let calls = 0;
 	register(
-		api({ mode: "command" }, async () => {
+		command({}, async () => {
 			calls++;
 			expect(currentJob()?.attempt).toBe(calls);
 			if (calls < 3) throw new Error("offline");
@@ -120,9 +120,7 @@ it("retries unexpected failures with backoff and exposes job context", async () 
 
 it("terminates declared business rejections even when mapped to HTTP 503", async () => {
 	register(
-		api({ mode: "command", errors: { unavailable: 503 } }, async () =>
-			fail("unavailable"),
-		),
+		command({ errors: { unavailable: 503 } }, async () => fail("unavailable")),
 	);
 	const receipt = await enqueue(contract, { quantity: 1 });
 	await store.drain({ includeDelayed: true });
@@ -131,7 +129,7 @@ it("terminates declared business rejections even when mapped to HTTP 503", async
 		attempts: 1,
 		error: { code: "unavailable" },
 	});
-	register(api({ mode: "command" }, async () => ok("recovered")));
+	register(command({}, async () => ok("recovered")));
 	await store.retry(receipt.id);
 	await store.drain();
 	expect(await store.inspect(receipt.id)).toMatchObject({
@@ -144,10 +142,10 @@ it("terminates declared business rejections even when mapped to HTTP 503", async
 });
 
 it("does not execute an old job against a changed contract", async () => {
-	register(api({ mode: "command" }, async () => 1));
+	register(command({}, async () => 1));
 	const receipt = await enqueue(contract, { quantity: 1 });
 	register(
-		api({ mode: "command" }, async () => {
+		command({}, async () => {
 			throw new Error("must not execute");
 		}),
 		{ ...contract, fingerprint: "v2" },
@@ -161,7 +159,7 @@ it("does not execute an old job against a changed contract", async () => {
 });
 
 it("recovers an expired lease but exhausts repeated worker crashes", async () => {
-	register(api({ mode: "command" }, async () => "recovered"));
+	register(command({}, async () => "recovered"));
 	const receipt = await enqueue(contract, { quantity: 1 });
 	await client.query(
 		"update telos_jobs set status='running', attempts=1, lease_until=$1, lease_token='dead'",
@@ -169,7 +167,21 @@ it("recovers an expired lease but exhausts repeated worker crashes", async () =>
 	);
 	expect(await store.drain()).toBe(0);
 	now += 101;
-	await store.drain();
+	const { channel } = await import("node:diagnostics_channel");
+	const spans = channel("telos.trace.span");
+	const capture = vi.fn();
+	spans.subscribe(capture);
+	try {
+		await store.drain();
+		expect(capture.mock.calls.map(([span]) => span)).toContainEqual(
+			expect.objectContaining({
+				kind: "job.attempt",
+				attributes: expect.objectContaining({ queueDelayMs: 1 }),
+			}),
+		);
+	} finally {
+		spans.unsubscribe(capture);
+	}
 	expect(await store.inspect(receipt.id)).toMatchObject({
 		status: "succeeded",
 		attempts: 2,
@@ -189,7 +201,7 @@ it("recovers an expired lease but exhausts repeated worker crashes", async () =>
 it("claims jobs exclusively across simultaneous drains", async () => {
 	let calls = 0;
 	register(
-		api({ mode: "command" }, async () => {
+		command({}, async () => {
 			calls++;
 			return calls;
 		}),
@@ -201,9 +213,8 @@ it("claims jobs exclusively across simultaneous drains", async () => {
 
 it("preserves wire input so schema transforms are applied once per execution", async () => {
 	register(
-		api(
+		command(
 			{
-				mode: "command",
 				input: {
 					"~standard": {
 						version: 1,
@@ -223,7 +234,7 @@ it("preserves wire input so schema transforms are applied once per execution", a
 });
 
 it("provides enqueue only for enabled generated clients, including no-input operations", async () => {
-	const endpoint = api({ mode: "command", background: {} }, async () => 42);
+	const endpoint = command({ background: {} }, async () => 42);
 	const { request: _request, ...noInput } = contract;
 	register(endpoint, noInput);
 	const callable = createModuleClient<typeof endpoint, true>(noInput);
@@ -238,11 +249,7 @@ it("provides enqueue only for enabled generated clients, including no-input oper
 });
 
 it("distinguishes invalid inputs, business failures and unexpected execution errors", async () => {
-	register(
-		api({ mode: "command", errors: { missing: 404 } }, async () =>
-			fail("missing"),
-		),
-	);
+	register(command({ errors: { missing: 404 } }, async () => fail("missing")));
 	expect(
 		await captureInvocation(() => execute(contract, { quantity: "x" })),
 	).toMatchObject({ ok: false, kind: "invalid" });
@@ -250,7 +257,7 @@ it("distinguishes invalid inputs, business failures and unexpected execution err
 		await captureInvocation(() => execute(contract, { quantity: 2 })),
 	).toMatchObject({ ok: false, kind: "rejected" });
 	register(
-		api({ mode: "command" }, async () => {
+		command({}, async () => {
 			throw new Error("broken");
 		}),
 	);
@@ -260,7 +267,7 @@ it("distinguishes invalid inputs, business failures and unexpected execution err
 });
 
 it("retains jobs across store instances and prunes only terminal records", async () => {
-	register(api({ mode: "command" }, async () => 1));
+	register(command({}, async () => 1));
 	const done = await enqueue(contract, { quantity: 1 });
 	await store.drain();
 	await enqueue(contract, { quantity: 2 });
@@ -284,7 +291,7 @@ it("fences a stale worker's completion after another worker recovers its lease",
 	});
 	let calls = 0;
 	register(
-		api({ mode: "command" }, async () => {
+		command({}, async () => {
 			calls++;
 			if (calls === 1) {
 				started();
@@ -310,8 +317,8 @@ it("fences a stale worker's completion after another worker recovers its lease",
 
 it("requires enqueue for required commands but lets the worker execute them", async () => {
 	let calls = 0;
-	const endpoint = api(
-		{ mode: "command", background: { mode: "required" } },
+	const endpoint = command(
+		{ background: { mode: "required" } },
 		async () => ++calls,
 	);
 	const required = { ...contract, background: { mode: "required" as const } };
@@ -334,11 +341,11 @@ it("requires enqueue for required commands but lets the worker execute them", as
 });
 
 it("does not grant nested direct calls permission to bypass a required queue", async () => {
-	const nested = api(
-		{ mode: "command", background: { mode: "required" } },
+	const nested = command(
+		{ background: { mode: "required" } },
 		async () => "must not run",
 	);
-	register(api({ mode: "command", background: {} }, async () => nested()));
+	register(command({ background: {} }, async () => nested()));
 	const receipt = await enqueue(contract, { quantity: 1 });
 	await store.drain();
 	expect(await store.inspect(receipt.id)).toMatchObject({
@@ -350,8 +357,8 @@ it("does not grant nested direct calls permission to bypass a required queue", a
 
 it("rejects required commands at the HTTP boundary even with an invalid manually constructed route", async () => {
 	const { createExposedApiSurface } = await import("../internal/http/index.ts");
-	const endpoint = api(
-		{ mode: "command", background: { mode: "required" } },
+	const endpoint = command(
+		{ background: { mode: "required" } },
 		async () => "must not run",
 	);
 	const required = { ...contract, background: { mode: "required" as const } };
@@ -369,13 +376,10 @@ it("rejects required commands at the HTTP boundary even with an invalid manually
 		error: { code: "queue_required" },
 	});
 	expect(() =>
-		api(
+		command(
 			{
-				mode: "command",
 				background: { mode: "required" },
-				expose: true,
-				method: "POST",
-				path: "/required",
+				http: { method: "POST", path: "/required" },
 			},
 			async () => 1,
 		),
@@ -384,8 +388,8 @@ it("rejects required commands at the HTTP boundary even with an invalid manually
 
 it("claims only the operations a worker may run, leaving the rest for the runtime that holds them", async () => {
 	const ran: string[] = [];
-	const endpoint = api(
-		{ mode: "command", background: { maxAttempts: 3 } },
+	const endpoint = command(
+		{ background: { maxAttempts: 3 } },
 		async (input: { quantity: number }) => {
 			ran.push(`restock ${input.quantity}`);
 		},
@@ -426,12 +430,12 @@ it("uses request-only jobFingerprint so HTTP or error-table changes do not stran
 		jobFingerprint: "job-req-v1",
 	};
 	register(
-		api({ mode: "command", background: {} }, async () => "ok"),
+		command({ background: {} }, async () => "ok"),
 		v1,
 	);
 	const receipt = await enqueue(v1, { quantity: 4 });
 	register(
-		api({ mode: "command", background: {} }, async () => "ok-v2"),
+		command({ background: {} }, async () => "ok-v2"),
 		v2,
 	);
 	await store.drain();
@@ -459,8 +463,8 @@ it("fails an old queued job with contract_changed after moving an operation, and
 		fingerprint: "announce-moved",
 		jobFingerprint: "announce-moved-job",
 	};
-	const handler = api(
-		{ mode: "command", background: { mode: "required", maxAttempts: 8 } },
+	const handler = command(
+		{ background: { mode: "required", maxAttempts: 8 } },
 		async (input: { quantity: number }) => {
 			delivered.push(input.quantity);
 		},

@@ -29,6 +29,7 @@ import {
 	previewBaseProblem,
 	publishGeneration,
 	putIfClaimed,
+	type ResourceAccess,
 	type ResourceBindings,
 	type ResourceInstanceRef,
 	type ResourceKind,
@@ -39,6 +40,7 @@ import {
 	resourceNameProblem,
 	retireAccess,
 	retries,
+	type StageShape,
 	SupersededError,
 	sameProviderSpec,
 	sealAccessGeneration,
@@ -87,7 +89,7 @@ export type ResourceRun = {
 };
 
 export type ResourceResult = {
-	readonly access: DatabaseAccess;
+	readonly access: ResourceAccess;
 	readonly details: Readonly<Record<string, string>>;
 };
 
@@ -105,7 +107,14 @@ function instancePlan(project: string, instance: ManagedInstance) {
 		stage: instanceStage(instance),
 		catalogFingerprint: "",
 		runtimes: [],
-		databases: [{ name: instance.name, migrations: "" }],
+		databases:
+			instance.kind === "database"
+				? [{ name: instance.name, migrations: "" }]
+				: [],
+		...(instance.kind === "bucket"
+			? { buckets: [{ name: instance.name }] }
+			: {}),
+		...(instance.kind === "cache" ? { caches: [{ name: instance.name }] } : {}),
 		secrets: [],
 		webApps: [],
 	} satisfies DeploymentPlan;
@@ -144,6 +153,7 @@ export function resourceProgram(
 		const realized = await provider.realize({
 			root: run.root,
 			stage: instanceStage(instance),
+			resourceOwnerKind: instance.owner.kind,
 			kind: instance.kind,
 			plan: instancePlan(run.project, instance),
 			// Each instance is its own provider-side unit, so two databases of one environment never share a name.
@@ -168,6 +178,19 @@ export function resourceProgram(
 					}
 				: {}),
 		});
+		if (instance.kind !== "database") {
+			const access = (
+				instance.kind === "bucket" ? realized.buckets : realized.caches
+			)?.[instance.name];
+			if (!access)
+				throw new Error(
+					`Provider "${provider.name}" returned no access for ${instance.kind} ${instance.name}.`,
+				);
+			return {
+				access: pulumiSdk.secret<ResourceAccess>(access),
+				details: pulumiSdk.output(realized.details ?? {}),
+			};
+		}
 		const binding = realized.databases?.[instance.name];
 		if (!binding)
 			throw new Error(
@@ -199,6 +222,12 @@ async function openResourceStack(run: ResourceRun) {
 /** Instances as their own Pulumi stacks, state kept by the host beside the project's other stacks. */
 export const pulumiRunner: ResourceRunner = {
 	async up(run) {
+		if (run.provider.managedResource)
+			return run.provider.managedResource.up({
+				project: run.project,
+				instance: run.instance,
+				readSecret: secretReader(run.secrets, run.instance),
+			});
 		const { stack } = await openResourceStack(run);
 		const result = await stack.up({
 			onOutput: (line) => run.log(line.trimEnd()),
@@ -208,7 +237,7 @@ export const pulumiRunner: ResourceRunner = {
 			return typeof value === "string" ? value : undefined;
 		};
 		const url = text("url");
-		if (!url)
+		if (!url && run.instance.kind === "database")
 			throw new Error(
 				`${run.instance.kind} ${run.instance.name} was created without a URL.`,
 			);
@@ -220,14 +249,23 @@ export const pulumiRunner: ResourceRunner = {
 			for (const [key, value] of Object.entries(raw as object))
 				if (value !== undefined && value !== null) details[key] = String(value);
 		return {
-			access: {
-				url,
-				...(directUrl && directUrl !== url ? { directUrl } : {}),
-			},
+			access:
+				run.instance.kind === "database"
+					? {
+							url: url as string,
+							...(directUrl && directUrl !== url ? { directUrl } : {}),
+						}
+					: (result.outputs.access?.value as ResourceAccess),
 			details,
 		};
 	},
 	async destroy(run) {
+		if (run.provider.managedResource)
+			return run.provider.managedResource.destroy({
+				project: run.project,
+				instance: run.instance,
+				readSecret: secretReader(run.secrets, run.instance),
+			});
 		const { stack, directory } = await openResourceStack(run);
 		await stack.destroy({ onOutput: (line) => run.log(line.trimEnd()) });
 		await stack.workspace.removeStack(resourceStack(run.instance));
@@ -246,15 +284,8 @@ async function providerSecrets(
 	read: SecretLookup,
 	required: boolean,
 ): Promise<Readonly<Record<string, string>>> {
-	const names =
-		provider.requiredSecrets?.({
-			application: project,
-			stage: instanceStage(instance),
-			runtimes: [],
-			databases: [{ name: instance.name }],
-			webApps: [],
-			secrets: [],
-		}) ?? [];
+	const shape: StageShape = instancePlan(project, instance);
+	const names = provider.requiredSecrets?.(shape) ?? [];
 	const values: Record<string, string> = {};
 	const missing: string[] = [];
 	for (const name of names) {
@@ -262,7 +293,14 @@ async function providerSecrets(
 			(await read(host, project, instance.owner, name)) ??
 			(instance.forkOf
 				? await read(host, project, instance.forkOf.owner, name)
-				: undefined);
+				: instance.owner.kind === "preview"
+					? await read(
+							host,
+							project,
+							{ kind: "environment", name: instance.owner.environment },
+							name,
+						)
+					: undefined);
 		if (value === undefined) missing.push(name);
 		else values[name] = value;
 	}
@@ -377,20 +415,24 @@ export async function provisionResource(
 		);
 	if (existing?.status === "destroying")
 		throw new Error(
-			`${kind} ${name} in ${stage} is being deleted. Delete it again (telos resource destroy ${kind} ${name} --env ${stage}) to finish, then create it.`,
+			`${kind} ${name} in ${stage} is being deleted. Retry deletion in Telos Console to finish, then create it.`,
 		);
 	// Its removal failed, so it may be partly gone: it is removed again, never made again.
 	if (existing && retries(existing).remove)
 		throw new Error(
-			`Removing ${kind} ${name} in ${stage} failed, so it may be partly gone. Delete it again (telos resource destroy ${kind} ${name} --env ${stage}) before creating it.`,
+			`Removing ${kind} ${name} in ${stage} failed, so it may be partly gone. Retry deletion in Telos Console before creating it.`,
 		);
 	const requested = options.forkOf;
+	if (requested && kind !== "database")
+		throw new Error(
+			`${kind} ${name} cannot be forked. Create an empty instance instead.`,
+		);
 	if (requested && (requested.kind !== kind || requested.name !== name))
 		throw new Error(
 			`${kind} ${name} can only be forked from another instance of ${kind} ${name}.`,
 		);
 	// Only a provider that forks copies anything: elsewhere a fork starts empty and names no source.
-	const copies = forksOn(spec, kind);
+	const copies = kind === "database" && forksOn(spec, kind);
 	if (requested && targetStage(requested.owner) === stage)
 		throw new Error(
 			`${kind} ${name} in ${stage} cannot be forked from itself.`,
@@ -438,6 +480,9 @@ export async function provisionResource(
 		status: "provisioning",
 		claim,
 		createdAt: existing?.createdAt ?? started,
+		...(!existing && kind === "cache"
+			? { provisionId: crypto.randomUUID() }
+			: {}),
 		updatedAt: started,
 		...(forkOf ? { forkOf } : {}),
 	};
@@ -569,7 +614,7 @@ export function lineageProblem(
 	const was = recorded
 		? `was forked from ${targetStage(recorded.owner)}`
 		: "started empty";
-	return `${ref.kind} ${ref.name} in ${where} ${was}, and where an instance's data came from cannot change. To fork it from ${targetStage(requested.owner)}, delete it (telos resource destroy ${ref.kind} ${ref.name} --env ${where}) and create it again.`;
+	return `${ref.kind} ${ref.name} in ${where} ${was}, and where an instance's data came from cannot change. To fork it from ${targetStage(requested.owner)}, delete and recreate it in Telos Console.`;
 }
 
 /** Record a provision's failure, while it still holds its claim; when it does not, say it was superseded instead. */
@@ -808,8 +853,8 @@ export async function forgetResource(
 	return forgotten;
 }
 
-/** One declared database with the resource that answers it. */
-export type BoundDatabase = {
+/** One declared binding with the resource that answers it. */
+export type BoundResource<Access extends ResourceAccess = ResourceAccess> = {
 	/** The name the application declares. */
 	readonly declared: string;
 	readonly resource: string;
@@ -818,8 +863,14 @@ export type BoundDatabase = {
 	/** Whose instance answered: the stage's own, or (for a preview that shares it) its base's. Recorded on the receipt. */
 	readonly answeredBy: ResourceInstanceRef;
 	/** The access sealed for the answering instance: what the application is given. */
-	readonly access: DatabaseAccess;
+	readonly access: Access;
 };
+
+export type BoundDatabase = BoundResource<DatabaseAccess>;
+
+export const isBoundDatabase = (
+	binding: BoundResource,
+): binding is BoundDatabase => !("kind" in binding.access);
 
 /** A declared name with nothing usable behind it, and why: as `resolveBindings` says, or an answering instance whose access the workspace does not hold. */
 export type Unbound =
@@ -850,11 +901,11 @@ export async function accessBindings(
 	project: string,
 	resolved: readonly BindingResolution[],
 ): Promise<{
-	readonly bound: readonly BoundDatabase[];
+	readonly bound: readonly BoundResource[];
 	readonly toCreate: readonly ToCreate[];
 	readonly unbound: readonly Unbound[];
 }> {
-	const bound: BoundDatabase[] = [];
+	const bound: BoundResource[] = [];
 	const toCreate: ToCreate[] = [];
 	const unbound: Unbound[] = [];
 	for (const resolution of resolved) {
@@ -875,7 +926,11 @@ export async function accessBindings(
 		const committed = own
 			? { record, access: own }
 			: await readCommittedAccess(host, project, instance);
-		if (!committed?.access || committed.record.status !== "ready")
+		if (
+			!committed?.access ||
+			committed.record.status !== "ready" ||
+			ownerProblem(committed.record, instance.owner)
+		)
 			unbound.push({ declared, resource, status: "no-access", instance });
 		else
 			bound.push({
@@ -893,15 +948,16 @@ export async function accessBindings(
  * Resolve every declared database to its bound instance and sealed access
  * (`resolveBindings`). Nothing is created or recorded here.
  */
-export async function resolveDatabases(options: {
+export async function resolveResources(options: {
 	readonly host: Host;
 	readonly project: string;
 	readonly target: Target;
 	readonly bindings?: ResourceBindings;
 	readonly declared: readonly string[];
+	readonly kind?: ResourceKind;
 	readonly rule?: (resource: string) => PreviewData | "share";
 }): Promise<{
-	readonly bound: readonly BoundDatabase[];
+	readonly bound: readonly BoundResource[];
 	readonly toCreate: readonly ToCreate[];
 	readonly unbound: readonly Unbound[];
 	readonly conflicts: readonly string[];
@@ -914,6 +970,7 @@ export async function resolveDatabases(options: {
 		target,
 		bindings: options.bindings,
 		declared: options.declared,
+		...(options.kind ? { kind: options.kind } : {}),
 		instances,
 		uses,
 		...(options.rule ? { rule: options.rule } : {}),
@@ -922,6 +979,13 @@ export async function resolveDatabases(options: {
 		...(await accessBindings(host, project, resolved.names)),
 		conflicts: resolved.conflicts,
 	};
+}
+
+export async function resolveDatabases(
+	options: Omit<Parameters<typeof resolveResources>[0], "kind">,
+) {
+	const result = await resolveResources(options);
+	return { ...result, bound: result.bound.filter(isBoundDatabase) };
 }
 
 /** A preview's recorded resource decisions; none without a record. */
@@ -940,11 +1004,12 @@ export async function recordedUses(
 export function unboundMessage(
 	stage: string,
 	unbound: readonly Unbound[],
+	kind: ResourceKind = "database",
 ): string {
 	const lines = unbound.map((entry) =>
 		entry.status === "no-access"
-			? `${entry.declared === entry.resource ? `database ${entry.declared}` : `database ${entry.declared} (bound to ${entry.resource})`}: the workspace holds no sealed access (connection URL) for it. Provision it again: telos resource create database ${entry.resource} --env ${targetStage(entry.instance.owner)}`
+			? `${entry.declared === entry.resource ? `${kind} ${entry.declared}` : `${kind} ${entry.declared} (bound to ${entry.resource})`}: the workspace holds no sealed access${kind === "database" ? " (connection URL)" : ""} for it. Provision it again in Telos Console.`
 			: (resolutionProblem(entry, stage) ?? ""),
 	);
-	return `Environment "${stage}" cannot deploy until every declared database has a resource:\n- ${lines.join("\n- ")}`;
+	return `Environment "${stage}" cannot deploy until every declared ${kind} has a resource:\n- ${lines.join("\n- ")}`;
 }

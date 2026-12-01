@@ -241,7 +241,7 @@ function readStoredConfig(
 /**
  * The machine itself as a host: state under .telos/stages/<stage>/pulumi with
  * a generated passphrase, secrets in gitignored JSON files, receipts beside
- * the state. What every project starts with; `telos host connect` replaces it.
+ * the state. The default host for checkout commands.
  *
  * Its conditional writes (`compareAndSet`, `putConfigIfUnchanged`, `putResourceIfUnchanged`,
  * `deleteResourceIfUnchanged`, `putPreviewIfUnchanged`,

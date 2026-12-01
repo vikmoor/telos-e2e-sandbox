@@ -19,6 +19,8 @@ export type UnitOfWorkFrame = {
 
 /** A background job submitted inside a unit of work, before it has an ID. */
 export type PendingJob = {
+	readonly id?: string;
+	readonly databaseKey?: string;
 	readonly operation: string;
 	readonly input: unknown;
 	readonly key?: string;

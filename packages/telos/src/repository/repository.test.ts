@@ -41,6 +41,7 @@ const productRepository = repository("Products", {
 	},
 	constraints: { products_sku_unique: { kind: "skuTaken", unique: ["sku"] } },
 	methods: (q) => ({
+		add: (sku: string) => q.insert({ sku, name: sku }),
 		bySku: (sku: string) =>
 			q.one(db.select().from(products).where(eq(products.sku, sku))),
 		newest: (limit: number) =>
@@ -77,6 +78,7 @@ const fakeProducts = () =>
 			stock: values.stock ?? 0,
 		}),
 		methods: (store) => ({
+			add: (sku: string) => store.insert({ sku, name: sku }),
 			bySku: async (sku: string) =>
 				store.entities().find((product) => product.sku === sku) ?? null,
 			newest: async (limit: number) =>
@@ -116,6 +118,14 @@ const productContract = contract<
 			ok: false,
 			kind: "skuTaken",
 		});
+	});
+
+	it("preserves mapped entities and constraint outcomes in custom writes", async () => {
+		const created = await repo().add("sample");
+		if (!created.ok) throw new Error("unexpected constraint");
+		expect(created.value.stock).toBe(0);
+		const duplicate = await repo().add("sample");
+		expect(duplicate).toMatchObject({ ok: false, kind: "skuTaken" });
 	});
 
 	it("runs hand-written methods", async () => {

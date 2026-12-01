@@ -82,28 +82,25 @@ describe("Milestone 1 Fixture 1: shop checkout refactor lifecycle", () => {
 	it("supports upfront stubs, isolated design refactoring with broken implementation, and full restoration", () => {
 		// Step 1: Anchor explicit contracts on checkout endpoints, add dependsOn, and add a *.behavior.test.ts spec.
 		writeFileSync(
-			join(workspace, "reports/reports.module.ts"),
-			readFileSync(join(workspace, "reports/reports.module.ts"), "utf8")
+			join(workspace, "reports/module.ts"),
+			readFileSync(join(workspace, "reports/module.ts"), "utf8")
 				.replace(
 					'import { defineModule } from "telos/module";',
-					'import { defineModule } from "telos/module";\nimport shop from "~shop/shop.module.ts";',
+					'import { defineModule } from "telos/module";\nimport shop from "~shop/module.ts";',
 				)
-				.replace('name: "reports",', 'name: "reports",\n\tdependsOn: [shop],'),
+				.replace('name: "reports"', 'name: "reports",\n\tdependsOn: [shop],'),
 		);
 
 		writeFileSync(
 			join(workspace, "shop/features/placeOrder/placeOrder.api.ts"),
-			`import { api, type } from "telos/api";
+			`import { command, type } from "telos/api";
 import type { Order } from "~shop/domain/order.ts";
 import { handlePlaceOrder } from "./placeOrder.handler.ts";
 import { placeOrderInput } from "./placeOrder.schema.ts";
 
-export const placeOrder = api(
+export const placeOrder = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "POST",
-		path: "/orders",
+		http: { method: "POST", path: "/orders" },
 		errors: {
 			idempotencyConflict: 409,
 			emptyOrder: 422,
@@ -121,16 +118,13 @@ export const placeOrder = api(
 
 		writeFileSync(
 			join(workspace, "shop/features/getOrder/getOrder.api.ts"),
-			`import { api, fail, ok, type } from "telos/api";
+			`import { query, fail, ok, type } from "telos/api";
 import { orderRepository } from "~shop/database/repositories/orders.repository.ts";
 import type { Order } from "~shop/domain/order.ts";
 
-export const getOrder = api(
+export const getOrder = query(
 	{
-		mode: "query",
-		expose: true,
-		method: "GET",
-		path: "/orders/:id",
+		http: { method: "GET", path: "/orders/:id" },
 		errors: { orderNotFound: 404 },
 		input: type<{ id: string }>(),
 		output: type<Order>(),
@@ -145,15 +139,14 @@ export const getOrder = api(
 
 		writeFileSync(
 			join(workspace, "shop/features/announceOrder/announceOrder.api.ts"),
-			`import { api, type } from "telos/api";
+			`import { command, type } from "telos/api";
 import {
 	notifications,
 	type ShopEvent,
 } from "~shop/ports/notifications/notifications.port.ts";
 
-export const announceOrder = api(
+export const announceOrder = command(
 	{
-		mode: "command",
 		background: { mode: "required", maxAttempts: 8 },
 		input: type<{ event: ShopEvent }>(),
 		output: type<void>(),
@@ -230,17 +223,14 @@ it("typechecks the order lifecycle against generated design clients", async () =
 
 		writeFileSync(
 			join(workspace, "shop/features/placeOrder/placeOrder.api.ts"),
-			`import { api, type } from "telos/api";
+			`import { command, type } from "telos/api";
 import type { Order } from "~shop/domain/order.ts";
 import { handlePlaceOrder } from "./placeOrder.handler.ts";
 import { placeOrderInput } from "./placeOrder.schema.ts";
 
-export const placeOrder = api(
+export const placeOrder = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "POST",
-		path: "/orders",
+		http: { method: "POST", path: "/orders" },
 		errors: {
 			idempotencyConflict: 409,
 			emptyOrder: 422,
@@ -263,12 +253,11 @@ export const placeOrder = api(
 		});
 		writeFileSync(
 			join(workspace, "shop/features/applyCoupon/applyCoupon.api.ts"),
-			`import { api, type, unimplemented } from "telos/api";
+			`import { command, type, unimplemented } from "telos/api";
 import type { Order, OrderId } from "~shop/domain/order.ts";
 
-export const applyCoupon = api(
+export const applyCoupon = command(
 	{
-		mode: "command",
 		input: type<{ orderId: OrderId; code: string }>(),
 		output: type<Order>(),
 		errors: ["invalidCoupon", "couponExpired"],
@@ -276,19 +265,6 @@ export const applyCoupon = api(
 	unimplemented("coupon discount rules"),
 );
 `,
-		);
-		const originalShopModule = readFileSync(
-			join(workspace, "shop/shop.module.ts"),
-			"utf8",
-		);
-		writeFileSync(
-			join(workspace, "shop/shop.module.ts"),
-			originalShopModule
-				.replace(
-					'import { announceOrder } from "./features/announceOrder/announceOrder.api.ts";',
-					'import { announceOrder } from "./features/announceOrder/announceOrder.api.ts";\nimport { applyCoupon } from "./features/applyCoupon/applyCoupon.api.ts";',
-				)
-				.replace("\t\tannounceOrder,", "\t\tannounceOrder,\n\t\tapplyCoupon,"),
 		);
 
 		// Update behavior test to exercise the NEW currency field, NEW customerSuspended error, AND NEW unimplemented applyCoupon endpoint!
@@ -421,13 +397,12 @@ it("typechecks the refactored checkout contract and new upfront coupon operation
 		);
 		writeFileSync(
 			join(workspace, "shop/features/applyCoupon/applyCoupon.api.ts"),
-			`import { api, fail, ok, type } from "telos/api";
+			`import { command, fail, ok, type } from "telos/api";
 import { orderRepository } from "~shop/database/repositories/orders.repository.ts";
 import type { Order } from "~shop/domain/order.ts";
 
-export const applyCoupon = api(
+export const applyCoupon = command(
 	{
-		mode: "command",
 		input: type<{ orderId: string; code: string }>(),
 		output: type<Order>(),
 		errors: ["invalidCoupon", "couponExpired"],
@@ -476,7 +451,7 @@ it("typechecks restored behavior spec", async () => {
 
 	it("enforces module dependsOn boundaries during full compilation", () => {
 		// Remove shop from reports.dependsOn while reports.salesSummary still calls shop.listOrders.
-		const reportsModPath = join(workspace, "reports/reports.module.ts");
+		const reportsModPath = join(workspace, "reports/module.ts");
 		const saved = readFileSync(reportsModPath, "utf8");
 		writeFileSync(
 			reportsModPath,
@@ -504,15 +479,14 @@ describe("Milestone 1 Fixture 2: durable job evolution & moving announceOrder", 
 		);
 		writeFileSync(
 			announcePath,
-			`import { api, fail, ok, type } from "telos/api";
+			`import { command, fail, ok, type } from "telos/api";
 import {
 	notifications,
 	type ShopEvent,
 } from "~shop/ports/notifications/notifications.port.ts";
 
-export const announceOrder = api(
+export const announceOrder = command(
 	{
-		mode: "command",
 		background: { mode: "required", maxAttempts: 5 },
 		input: type<{ event: ShopEvent }>(),
 		output: type<void>(),
@@ -563,12 +537,20 @@ export const announceOrder = api(
 					"async (input: { event: ShopEvent; priority: number }) => {",
 				),
 		);
-		const v3Contract = compileDesign(workspace).manifest.apis.find(
+		const v3Design = compileDesign(workspace, { baselineManifest: v1Manifest });
+		const v3Contract = v3Design.manifest.apis.find(
 			(ep) => ep.address === "shop.announceOrder",
 		);
 		expect(v3Contract?.jobFingerprint).not.toBe(v1Contract?.jobFingerprint);
+		expect(v3Design.compatibility).toContainEqual(
+			expect.objectContaining({
+				kind: "changed_job_request",
+				severity: "breaking",
+				address: "shop.announceOrder",
+			}),
+		);
 
-		// 2. Now move shop.announceOrder -> notifications.announceOrder while telos.catalog.json baseline still has shop.announceOrder!
+		// 2. Now move shop.announceOrder -> notifications.announceOrder while the baseline still has shop.announceOrder.
 		mkdirSync(join(workspace, "notifications/features/announceOrder"), {
 			recursive: true,
 		});
@@ -577,12 +559,11 @@ export const announceOrder = api(
 				workspace,
 				"notifications/features/announceOrder/announceOrder.api.ts",
 			),
-			`import { api, type, unimplemented } from "telos/api";
+			`import { command, type, unimplemented } from "telos/api";
 import type { ShopEvent } from "~shop/ports/notifications/notifications.port.ts";
 
-export const announceOrder = api(
+export const announceOrder = command(
 	{
-		mode: "command",
 		background: { mode: "required", maxAttempts: 8 },
 		input: type<{ event: ShopEvent }>(),
 		output: type<void>(),
@@ -602,21 +583,13 @@ export default defineModule({
 });
 `,
 		);
-		writeFileSync(
-			join(workspace, "shop/shop.module.ts"),
-			readFileSync(join(workspace, "shop/shop.module.ts"), "utf8")
-				.replace(
-					'import { announceOrder } from "./features/announceOrder/announceOrder.api.ts";\n',
-					"",
-				)
-				.replace("\t\tannounceOrder,\n", ""),
-		);
+		rmSync(announcePath);
 		writeFileSync(
 			join(workspace, "telos.app.ts"),
 			`import { defineApplication } from "telos/app";
 import notifications from "./notifications/notifications.module.ts";
-import reports from "./reports/reports.module.ts";
-import shop from "./shop/shop.module.ts";
+import reports from "./reports/module.ts";
+import shop from "./shop/module.ts";
 import { shopWeb } from "./web/shop.web.ts";
 
 export default defineApplication({
@@ -627,8 +600,10 @@ export default defineApplication({
 `,
 		);
 
-		// Design check must flag the breaking move against the committed telos.catalog.json baseline!
-		const movedDesign = compileDesign(workspace);
+		// The explicit baseline preserves the original operation address.
+		const movedDesign = compileDesign(workspace, {
+			baselineManifest: v1Manifest,
+		});
 		expect(movedDesign.compatibility).toContainEqual(
 			expect.objectContaining({
 				kind: "removed_background_operation",

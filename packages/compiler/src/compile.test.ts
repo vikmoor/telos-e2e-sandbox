@@ -27,7 +27,7 @@ describe("compileApplication", () => {
 				name: "Notes",
 				module: "notes",
 				exportName: "db",
-				file: "notes/database/notes.database.ts",
+				file: "notes/database/db.ts",
 				migrations: "notes/database/migrations",
 			},
 		]);

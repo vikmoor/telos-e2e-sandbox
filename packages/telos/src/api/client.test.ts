@@ -4,19 +4,21 @@ import { createModuleClient } from "../internal/runtime/index.ts";
 import {
 	type ApiEndpoint,
 	ApiError,
-	api,
+	command,
 	type FailureOf,
 	fail,
 	failureOf,
 	type InputOf,
 	type OutputOf,
 	ok,
+	query,
+	rawHttp,
 	type,
 	unimplemented,
 } from "./index.ts";
 
-const get = api(
-	{ mode: "query", errors: { missing: 404 } },
+const get = query(
+	{ errors: { missing: 404 } },
 	async (input: { id: string }) =>
 		input.id ? ok({ id: input.id }) : fail("missing"),
 );
@@ -69,17 +71,15 @@ describe("client contracts", () => {
 		expectTypeOf<InputOf<typeof queued>>().toEqualTypeOf<{ id: string }>();
 		expectTypeOf<OutputOf<typeof queued>>().toEqualTypeOf<{ id: string }>();
 		expectTypeOf<FailureOf<typeof queued>>().toEqualTypeOf<"missing">();
-		const noInput = api({ mode: "query" }, async () => 3);
+		const noInput = query({}, async () => 3);
 		// @ts-expect-error capturing error keys must still reject unknown options
-		api({ mode: "query", expsoe: true }, async () => 1);
-		const explicit = api<{ id: string }, { id: string }>(
-			{ mode: "query" },
+		query({ expsoe: true }, async () => 1);
+		const explicit = query<{ id: string }, { id: string }>(
+			{},
 			async (input) => input,
 		);
 		expectTypeOf<InputOf<typeof explicit>>().toEqualTypeOf<{ id: string }>();
-		const unused = api({ mode: "query", errors: { declared: 404 } }, async () =>
-			ok(),
-		);
+		const unused = query({ errors: { declared: 404 } }, async () => ok());
 		expectTypeOf<FailureOf<typeof unused>>().toEqualTypeOf<"declared">();
 		expectTypeOf<InputOf<typeof noInput>>().toEqualTypeOf<void>();
 		expectTypeOf<FailureOf<typeof noInput>>().toEqualTypeOf<never>();
@@ -93,14 +93,11 @@ describe("client contracts", () => {
 					| undefined,
 			},
 		};
-		const refined = api(
-			{ mode: "query", input: schema },
-			async (input) => input.count,
-		);
+		const refined = query({ input: schema }, async (input) => input.count);
 		expectTypeOf<InputOf<typeof refined>>().toEqualTypeOf<{ count: string }>();
 		expectTypeOf<OutputOf<typeof refined>>().toEqualTypeOf<number>();
-		const raw = api(
-			{ mode: "raw", expose: true, method: "GET", path: "/raw" },
+		const raw = rawHttp(
+			{ http: { method: "GET", path: "/raw" } },
 			async (_request: Request) => new Response(),
 		);
 		expectTypeOf<OutputOf<typeof raw>>().toEqualTypeOf<Response>();
@@ -110,9 +107,8 @@ describe("client contracts", () => {
 			failure.code === "misspelled";
 			expectTypeOf(failure.details).toEqualTypeOf<unknown>();
 		}
-		const stub = api(
+		const stub = command(
 			{
-				mode: "command",
 				input: type<{ orderId: string }>(),
 				output: type<{ totalCents: number }>(),
 				errors: ["emptyOrder", "insufficientStock"],
@@ -126,8 +122,8 @@ describe("client contracts", () => {
 		expectTypeOf<FailureOf<typeof stub>>().toEqualTypeOf<
 			"emptyOrder" | "insufficientStock"
 		>();
-		const noInputStub = api(
-			{ mode: "query", input: type<void>(), output: type<number>() },
+		const noInputStub = query(
+			{ input: type<void>(), output: type<number>() },
 			unimplemented(),
 		);
 		expectTypeOf<InputOf<typeof noInputStub>>().toEqualTypeOf<void>();

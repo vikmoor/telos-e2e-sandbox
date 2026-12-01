@@ -33,9 +33,9 @@ function fixture(files: Record<string, string>): string {
    export default defineApplication({ name: "example", modules: [module] });`,
 		"composition.ts": `import { defineModule } from "telos/module";
    import { implementation } from "./handlers.ts";
-   export default defineModule({ name: "notes", endpoints: { get: implementation } });`,
-		"handlers.ts": `import { api } from "telos/api";
-   export const implementation = api({ mode: "query", expose: true, method: "GET", path: "/notes/:id" }, async (input: { id: string }) => ({ id: input.id }));`,
+   export default defineModule({ name: "notes", discover: false, endpoints: { get: implementation } });`,
+		"handlers.ts": `import { query } from "telos/api";
+   export const implementation = query({ http: { method: "GET", path: "/notes/:id" } }, async (input: { id: string }) => ({ id: input.id }));`,
 		...files,
 	};
 	for (const [file, content] of Object.entries(contents)) {
@@ -53,10 +53,10 @@ describe("explicit composition", () => {
 version: 1 as const, vendor: "test", validate: (_value: unknown) => ({ value: { count: 1 } }),
 types: undefined as { input: { count: string }; output: { count: number } } | undefined
 } };
-export const options = { mode: "query", input } as const;`,
-			"handlers.ts": `import { api } from "telos/api";
+export const options = { input } as const;`,
+			"handlers.ts": `import { query } from "telos/api";
 import { options } from "./shared.ts";
-export const implementation = api(options, async (input) => ({ count: input.count }));`,
+export const implementation = query(options, async (input) => ({ count: input.count }));`,
 		});
 		expect(compileApplication(root).apis[0]).toMatchObject({
 			request: {
@@ -73,10 +73,10 @@ export const implementation = api(options, async (input) => ({ count: input.coun
 
 	it("emits precise failure and data types for browser and enqueue-only clients", () => {
 		const root = fixture({
-			"handlers.ts": `import { api, fail, ok } from "telos/api";
+			"handlers.ts": `import { query, command, fail, ok } from "telos/api";
 import "./consumer.ts";
-export const implementation = api({ mode: "command", background: { mode: "required" }, errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));
-export const exposed = api({ mode: "query", expose: true, method: "GET", path: "/item/:id", errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
+export const implementation = command({ background: { mode: "required" }, errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));
+export const exposed = query({ http: { method: "GET", path: "/item/:id" }, errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
 			"composition.ts": `import { defineModule } from "telos/module";
 import { implementation, exposed } from "./handlers.ts";
 export default defineModule({ name: "notes", endpoints: { get: implementation, exposed } });`,
@@ -103,19 +103,19 @@ return result;
 	it("compiles imported shared options, spreads and shorthand with identical fingerprints", () => {
 		const root = fixture({
 			"shared.ts": `export const errors = { missing: 404 } as const;
-export const route = { mode: "query", expose: true, method: "GET", path: "/notes/:id" } as const;
+export const route = { http: { method: "GET", path: "/notes/:id" } } as const;
 throw new Error("Do not evaluate shared options");`,
-			"handlers.ts": `import { api, fail, ok } from "telos/api";
+			"handlers.ts": `import { query, fail, ok } from "telos/api";
 import { errors, route } from "./shared.ts";
 const options = { ...route, errors } as const;
-export const implementation = api(options, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
+export const implementation = query(options, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
 		});
 		const shared = compileApplication(root).apis[0];
 		expect(shared?.errors).toEqual({ missing: { status: 404 } });
 		writeFileSync(
 			join(root, "handlers.ts"),
-			`import { api, fail, ok } from "telos/api";
-export const implementation = api({ mode: "query", expose: true, method: "GET", path: "/notes/:id", errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
+			`import { query, fail, ok } from "telos/api";
+export const implementation = query({ http: { method: "GET", path: "/notes/:id" }, errors: { missing: 404 } }, async (input: { id: string }) => input.id ? ok({ id: input.id }) : fail("missing"));`,
 		);
 		expect(compileApplication(root).apis[0]?.fingerprint).toBe(
 			shared?.fingerprint,
@@ -135,8 +135,8 @@ export const implementation = api({ mode: "query", expose: true, method: "GET", 
 		"rejects non-static or ambiguous shared options: %s",
 		(declaration, errors, message) => {
 			const root = fixture({
-				"handlers.ts": `import { api, fail } from "telos/api"; ${declaration}
-export const implementation = api({ mode: "query", errors: ${errors} }, async () => fail("missing"));`,
+				"handlers.ts": `import { query, fail } from "telos/api"; ${declaration}
+export const implementation = query({ errors: ${errors} }, async () => fail("missing"));`,
 			});
 			expect(() => compileApplication(root)).toThrow(message);
 		},
@@ -144,10 +144,10 @@ export const implementation = api({ mode: "query", errors: ${errors} }, async ()
 
 	it("follows aliases, barrel exports, namespace imports, and const composition without evaluating modules", () => {
 		const root = fixture({
-			"handlers.ts": `import { api as endpoint } from "telos/api";
+			"handlers.ts": `import { query as endpoint } from "telos/api";
     export const unrelated = Math.random;
-    export const implementation = endpoint({ mode: "query" }, async (input: { id: string }) => input.id);
-    export const ignored = endpoint({ mode: "query" }, async () => new Date());
+    export const implementation = endpoint({}, async (input: { id: string }) => input.id);
+    export const ignored = endpoint({}, async () => new Date());
     throw new Error("Compilation must not execute modules");`,
 			"barrel.ts": `export { implementation as read } from "./handlers.ts";`,
 			"composition.ts": `import { defineModule as module } from "telos/module";
@@ -218,7 +218,7 @@ export const implementation = api({ mode: "query", errors: ${errors} }, async ()
 
 	it("supports default-exported endpoints", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api"; export default api({ mode: "query" }, async () => "hello");`,
+			"handlers.ts": `import { query } from "telos/api"; export default query({}, async () => "hello");`,
 			"composition.ts": `import { defineModule } from "telos/module";
     import operation from "./handlers.ts";
     export default defineModule({ name: "notes", endpoints: { get: operation } });`,
@@ -239,7 +239,7 @@ export const implementation = api({ mode: "query", errors: ${errors} }, async ()
 			{
 				"telos.app.ts": `import { defineApplication } from "telos/app"; export default defineApplication({ name: "example" });`,
 			},
-			/explicitly register modules/,
+			/register modules or declare runtimes/,
 		],
 		[
 			"duplicate module",
@@ -279,16 +279,16 @@ export const implementation = api({ mode: "query", errors: ${errors} }, async ()
 		[
 			"unexported endpoint",
 			{
-				"composition.ts": `import { defineModule } from "telos/module"; import { api } from "telos/api"; const operation = api({ mode: "query" }, async () => "hello"); export default defineModule({ name: "notes", endpoints: { get: operation } });`,
+				"composition.ts": `import { defineModule } from "telos/module"; import { query } from "telos/api"; const operation = query({}, async () => "hello"); export default defineModule({ name: "notes", endpoints: { get: operation } });`,
 			},
 			/must be exported/,
 		],
 		[
 			"unrelated factory",
 			{
-				"handlers.ts": `const api = (...args: unknown[]) => args; export const implementation = api({ mode: "query" }, async () => "hello");`,
+				"handlers.ts": `const query = (...args: unknown[]) => args; export const implementation = query({}, async () => "hello");`,
 			},
-			/Expected Telos api/,
+			/Expected Telos query/,
 		],
 		[
 			"unresolved reference",
@@ -300,7 +300,7 @@ export const implementation = api({ mode: "query", errors: ${errors} }, async ()
 		[
 			"duplicate route",
 			{
-				"handlers.ts": `import { api } from "telos/api"; export const implementation = api({ mode: "query", expose: true, method: "GET", path: "/same" }, async () => "a"); export const second = api({ mode: "query", expose: true, method: "GET", path: "/same" }, async () => "b");`,
+				"handlers.ts": `import { query } from "telos/api"; export const implementation = query({ http: { method: "GET", path: "/same" } }, async () => "a"); export const second = query({ http: { method: "GET", path: "/same" } }, async () => "b");`,
 				"composition.ts": `import { defineModule } from "telos/module"; import { implementation, second } from "./handlers.ts"; export default defineModule({ name: "notes", endpoints: { get: implementation, second } });`,
 			},
 			/Route GET \/same/,
@@ -326,9 +326,9 @@ function errors(root: string) {
 describe("resource registration validation", () => {
 	it("finds resources through aliased helpers and cyclic imports without including unused exports", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
+			"handlers.ts": `import { query } from "telos/api";
     import { read as helper } from "./barrel.ts";
-    export const implementation = api({ mode: "query" }, async () => helper());`,
+    export const implementation = query({}, async () => helper());`,
 			"barrel.ts": `export { read } from "./helper.ts";`,
 			"helper.ts": `import * as resources from "./resources.ts";
     import { roundTrip } from "./cycle.ts";
@@ -355,7 +355,7 @@ describe("resource registration validation", () => {
 		const root = fixture({
 			"composition.ts": `import { defineModule } from "telos/module";
     import { notifier } from "./port.ts";
-    export default defineModule({ name: "notes", endpoints: {}, ports: [notifier] });`,
+    export default defineModule({ name: "notes", endpoints: {}, secrets: [], ports: [notifier] });`,
 			"port.ts": `import { port } from "telos/port";
     export const notifier = port("Notifier", { default: async () => new (await import("./adapter.ts")).Notifier() });`,
 			"adapter.ts": `import { token } from "./resources.ts";
@@ -374,12 +374,12 @@ describe("resource registration validation", () => {
 
 	it("checks reader and database registrations and accepts an explicitly owned cross-module resource", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
+			"handlers.ts": `import { query } from "telos/api";
     import { read } from "./resources.ts";
-    export const implementation = api({ mode: "query" }, async () => read());`,
+    export const implementation = query({}, async () => read());`,
 			"resources.ts": `import { database } from "telos/database"; import { reader } from "telos/reader";
     export const db = database("Data", { migrations: "./migrations" });
-    export const read = reader("Read", { database: db }, () => async () => "hello");`,
+    export const read = reader("Read", db, async () => "hello");`,
 		});
 		expect(
 			errors(root)
@@ -396,7 +396,7 @@ describe("resource registration validation", () => {
 			`import { defineModule } from "telos/module";
    import { implementation } from "./handlers.ts"; import { read, db } from "./resources.ts";
    export const data = defineModule({ name: "data", endpoints: {}, databases: [db], readers: [read] });
-   export default defineModule({ name: "notes", endpoints: { get: implementation } });`,
+   export default defineModule({ name: "notes", discover: false, endpoints: { get: implementation } });`,
 		);
 		writeFileSync(
 			join(root, "telos.app.ts"),
@@ -410,9 +410,9 @@ describe("resource registration validation", () => {
 describe("route validation", () => {
 	it("rejects equivalent parameterized paths while allowing distinct methods and static paths", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
-    export const implementation = api({ mode: "query", expose: true, method: "GET", path: "/notes/:id" }, async (input: { id: string }) => input.id);
-    export const second = api({ mode: "query", expose: true, method: "GET", path: "/notes/:slug" }, async (input: { slug: string }) => input.slug);`,
+			"handlers.ts": `import { query } from "telos/api";
+    export const implementation = query({ http: { method: "GET", path: "/notes/:id" } }, async (input: { id: string }) => input.id);
+    export const second = query({ http: { method: "GET", path: "/notes/:slug" } }, async (input: { slug: string }) => input.slug);`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation, second } from "./handlers.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, other: second } });`,
 		});
@@ -441,9 +441,9 @@ describe("route validation", () => {
 
 	it("reports missing and optional path fields across endpoints in one compile", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
-    export const implementation = api({ mode: "query", expose: true, method: "GET", path: "/notes/:id" }, async () => "hello");
-    export const second = api({ mode: "query", expose: true, method: "GET", path: "/other/:slug" }, async (input: { slug?: string }) => input.slug ?? "hello");`,
+			"handlers.ts": `import { query } from "telos/api";
+    export const implementation = query({ http: { method: "GET", path: "/notes/:id" } }, async () => "hello");
+    export const second = query({ http: { method: "GET", path: "/other/:slug" } }, async (input: { slug?: string }) => input.slug ?? "hello");`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation, second } from "./handlers.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, other: second } });`,
 		});
@@ -468,10 +468,10 @@ describe("compiler diagnostics", () => {
 		const before = readFileSync(output, "utf8");
 		writeFileSync(
 			join(root, "handlers.ts"),
-			`import { api } from "telos/api";
+			`import { query } from "telos/api";
    const first: string = 123;
    const second: number = "wrong";
-   export const implementation = api({ mode: "query" }, async () => first + second);`,
+   export const implementation = query({}, async () => first + second);`,
 		);
 		expect(() => generate(root)).toThrow(CompilationError);
 		const diagnostics = errors(root).filter((item) => item.code === "TS2322");
@@ -484,10 +484,10 @@ describe("compiler diagnostics", () => {
 
 	it("bootstraps inferred module calls without generated files and rejects invalid client calls despite stale output", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
+			"handlers.ts": `import { query } from "telos/api";
     import { notes } from "~telos/clients";
-    export const implementation = api({ mode: "query" }, async () => notes.lookup({ id: "one" }));
-    export const lookup = api({ mode: "query" }, async (input: { id: string }) => ({ value: input.id }));`,
+    export const implementation = query({}, async () => notes.lookup({ id: "one" }));
+    export const lookup = query({}, async (input: { id: string }) => ({ value: input.id }));`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation, lookup } from "./handlers.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, lookup } });`,
 		});
@@ -531,12 +531,12 @@ describe("architecture without filename rules", () => {
 				extends: "../../../../tsconfig.base.json",
 				compilerOptions: { jsx: "preserve" },
 			}),
-			"handlers.ts": `import { api } from "telos/api"; import { read } from "./anything.tsx";
-    export const implementation = api({ mode: "query" }, async () => read());`,
+			"handlers.ts": `import { query } from "telos/api"; import { read } from "./anything.tsx";
+    export const implementation = query({}, async () => read());`,
 			"anything.tsx": `import { database } from "telos/database"; import { reader } from "telos/reader"; import { sql } from "drizzle-orm";
     export const db = database("Data", { migrations: "./migrations" });
     export function raw() { return String(sql\`select 1\`); }
-    export const read = reader("Read", { database: db }, () => async () => raw());`,
+    export const read = reader("Read", db, async () => raw());`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { db, read } from "./anything.tsx";
     export default defineModule({ name: "notes", endpoints: { get: implementation }, databases: [db], readers: [read] });`,
 			"domain/unreachable.test.ts": `import { sql } from "drizzle-orm"; export const ignored = sql\`1\`;`,
@@ -544,8 +544,8 @@ describe("architecture without filename rules", () => {
 		expect(compileApplication(root).readers[0]?.name).toBe("Read");
 		writeFileSync(
 			join(root, "handlers.ts"),
-			`import { api } from "telos/api"; import { raw } from "./anything.tsx";
-   export const implementation = api({ mode: "query" }, async () => raw());`,
+			`import { query } from "telos/api"; import { raw } from "./anything.tsx";
+   export const implementation = query({}, async () => raw());`,
 		);
 		expect(errors(root)).toEqual(
 			expect.arrayContaining([
@@ -561,8 +561,8 @@ describe("architecture without filename rules", () => {
 		"checks endpoint helpers named %s",
 		(file) => {
 			const root = fixture({
-				"handlers.ts": `import { api } from "telos/api"; import { read } from "./${file}";
-    export const implementation = api({ mode: "query" }, async () => read());`,
+				"handlers.ts": `import { query } from "telos/api"; import { read } from "./${file}";
+    export const implementation = query({}, async () => read());`,
 				[file]: `import { sql } from "drizzle-orm"; export function read() { return String(sql\`1\`); }`,
 			});
 			expect(errors(root)).toEqual(
@@ -578,8 +578,8 @@ describe("architecture without filename rules", () => {
 			"storage.ts": `import { database } from "telos/database"; import { entity } from "./ordinary.ts";
     export const db = database("Data", { migrations: "./migrations", schema: { entity } });`,
 			"ordinary.ts": `export const entity = { name: "entity" };`,
-			"handlers.ts": `import { api } from "telos/api"; import { entity } from "./ordinary.ts";
-    export const implementation = api({ mode: "query" }, async () => entity.name);`,
+			"handlers.ts": `import { query } from "telos/api"; import { entity } from "./ordinary.ts";
+    export const implementation = query({}, async () => entity.name);`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { db } from "./storage.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation }, databases: [db] });`,
 		});
@@ -595,8 +595,8 @@ describe("architecture without filename rules", () => {
 
 	it("checks dynamic imports through barrel exports", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
-    export const implementation = api({ mode: "query" }, async (): Promise<string> => (await import("./barrel.ts")).read());`,
+			"handlers.ts": `import { query } from "telos/api";
+    export const implementation = query({}, async (): Promise<string> => (await import("./barrel.ts")).read());`,
 			"barrel.ts": `export { read } from "./helper.ts";`,
 			"helper.ts": `import { sql } from "drizzle-orm"; export function read() { return String(sql\`1\`); }`,
 		});
@@ -612,8 +612,8 @@ describe("architecture without filename rules", () => {
 
 	it("uses ordinary domain helpers without registration while retaining endpoint checks", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api"; import { allowed } from "./domain/rules.mts";
-    export const implementation = api({ mode: "query" }, async (): Promise<string> => allowed());`,
+			"handlers.ts": `import { query } from "telos/api"; import { allowed } from "./domain/rules.mts";
+    export const implementation = query({}, async (): Promise<string> => allowed());`,
 			"domain/rules.mts": `export async function allowed(): Promise<string> { return (await import("../helper.ts")).allowed(); }`,
 			"helper.ts": `import { randomUUID } from "node:crypto"; export const allowed = () => randomUUID();`,
 			"domain/unused.ts": `import { sql } from "drizzle-orm"; export const x = sql\`1\`;`,
@@ -646,8 +646,8 @@ describe("architecture without filename rules", () => {
 describe("background commands", () => {
 	it("generates typed enqueue clients and a framework-owned jobs database", () => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api";
-   export const implementation = api({ mode: "command", background: { maxAttempts: 3 } }, async (input: { quantity: number }) => input.quantity);`,
+			"handlers.ts": `import { command } from "telos/api";
+   export const implementation = command({ background: { maxAttempts: 3 } }, async (input: { quantity: number }) => input.quantity);`,
 		});
 		const { manifest, directory } = generate(root);
 		expect(manifest.apis[0]?.background).toEqual({ maxAttempts: 3 });
@@ -659,13 +659,16 @@ describe("background commands", () => {
 		);
 	});
 	it.each([
-		`mode: "query", background: {}`,
-		`mode: "command", background: { mode: "invalid" }`,
-		`mode: "command", background: { mode: "required" }, expose: true, method: "POST", path: "/required"`,
-		`mode: "command", background: { maxAttempts: 0 }`,
-	])("rejects invalid background declarations: %s", (options) => {
+		["query", "background: {}"],
+		["command", 'background: { mode: "invalid" }'],
+		[
+			"command",
+			'background: { mode: "required" }, http: { method: "POST", path: "/required" }',
+		],
+		["command", "background: { maxAttempts: 0 }"],
+	])("rejects invalid background declarations: %s %s", (factory, options) => {
 		const root = fixture({
-			"handlers.ts": `import { api } from "telos/api"; export const implementation = api({ ${options} }, async () => 1);`,
+			"handlers.ts": `import { ${factory} } from "telos/api"; export const implementation = ${factory}({ ${options} }, async () => 1);`,
 		});
 		expect(() => compileApplication(root)).toThrow(/background/);
 	});
@@ -677,9 +680,9 @@ it("generates enqueue-only required clients and rejects direct calls during comp
 			extends: "../../../../tsconfig.base.json",
 			compilerOptions: { paths: { "~telos/*": ["./.telos/gen/~telos/*"] } },
 		}),
-		"handlers.ts": `import { api } from "telos/api";
+		"handlers.ts": `import { command } from "telos/api";
    import { notes } from "~telos/clients";
-   export const implementation = api({ mode: "command", background: { mode: "required" } }, async (input: { quantity: number }) => input.quantity);
+   export const implementation = command({ background: { mode: "required" } }, async (input: { quantity: number }) => input.quantity);
    export const caller = () => notes.get.enqueue({ quantity: 1 });`,
 	});
 	const { manifest, directory } = generate(root);
@@ -699,8 +702,8 @@ it("generates enqueue-only required clients and rejects direct calls during comp
 
 describe("sibling implementation handlers", () => {
 	const handlerFiles = {
-		"handlers.ts": `import { api } from "telos/api"; import { handle } from "./implementation.ts";
-   export const implementation = api({ mode: "command", background: { mode: "required" }, errors: { negative: 422 } }, handle);`,
+		"handlers.ts": `import { command } from "telos/api"; import { handle } from "./implementation.ts";
+   export const implementation = command({ background: { mode: "required" }, errors: { negative: 422 } }, handle);`,
 		"implementation.ts": `import { fail, ok } from "telos/support";
    export async function handle(input: { value: number }) { return input.value < 0 ? fail("negative") : ok(input.value); }`,
 	};
@@ -745,7 +748,7 @@ describe("sibling implementation handlers", () => {
 				...handlerFiles,
 				"barrel.ts": 'export { handle as alias } from "./implementation.ts";',
 				"helper.ts": helper,
-				"other.ts": `import { api } from "telos/api"; import { run } from "./helper.ts"; export const other = api({ mode: "command", errors: { negative: 422 } }, async () => run());`,
+				"other.ts": `import { command } from "telos/api"; import { run } from "./helper.ts"; export const other = command({ errors: { negative: 422 } }, async () => run());`,
 				"composition.ts": `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { other } from "./other.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, other } });`,
 			});
@@ -755,7 +758,7 @@ describe("sibling implementation handlers", () => {
 	it("rejects registering the same implementation as a second endpoint", () => {
 		const root = fixture({
 			...handlerFiles,
-			"other.ts": `import { api } from "telos/api"; import { handle } from "./implementation.ts"; export const other = api({ mode: "command", errors: { negative: 422 } }, handle);`,
+			"other.ts": `import { command } from "telos/api"; import { handle } from "./implementation.ts"; export const other = command({ errors: { negative: 422 } }, handle);`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { other } from "./other.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, other } });`,
 		});
@@ -776,7 +779,7 @@ describe("sibling implementation handlers", () => {
 				extends: "../../../../tsconfig.base.json",
 				compilerOptions: { paths: { "~telos/*": ["./.telos/gen/~telos/*"] } },
 			}),
-			"other.ts": `import { api } from "telos/api"; import { notes } from "~telos/clients"; import { normalize } from "./shared.ts"; export const other = api({ mode: "command" }, async (): Promise<{ id: string; operation: string }> => notes.get.enqueue({ value: normalize(1) }));`,
+			"other.ts": `import { command } from "telos/api"; import { notes } from "~telos/clients"; import { normalize } from "./shared.ts"; export const other = command({}, async (): Promise<{ id: string; operation: string }> => notes.get.enqueue({ value: normalize(1) }));`,
 			"composition.ts": `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { other } from "./other.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, other } });`,
 		});
@@ -789,8 +792,10 @@ describe("query write restrictions", () => {
  import { database } from "telos/database"; import { repository } from "telos/repository";
  export const rows = pgTable("rows", { id: integer("id").primaryKey() });
  export const db = database("Data", { migrations: "./migrations", schema: { rows } });
- export const repo = repository("Rows", { database: db, table: rows, entity: { fromRow: row => row }, methods: q => ({
-  read: () => q.rows(db.select().from(rows)),
+ export const repo = repository("Rows", { database: db, table: rows, entity: { fromRow: row => row }, methods: ({rows: mapRows, insert, find}) => ({
+  read: () => mapRows(db.select().from(rows)),
+  findFirst: () => find(1),
+  create: () => insert({id: 1}),
   write: () => db.insert(rows).values({ id: 1 }).returning(),
  }) });`;
 	const composition = `import { defineModule } from "telos/module"; import { implementation } from "./handlers.ts"; import { db, repo } from "./resources.ts";
@@ -800,12 +805,13 @@ describe("query write restrictions", () => {
 		"repo.update(1, { id: 2 })",
 		"repo.delete(1)",
 		"repo.write()",
+		"repo.create()",
 	])("rejects repository effects from query handlers: %s", (expression) => {
 		const root = fixture({
 			"resources.ts": resources,
 			"composition.ts": composition,
-			"handlers.ts": `import { api } from "telos/api"; import { repo } from "./resources.ts";
-    export const implementation = api({ mode: "query" }, async () => { await ${expression}; return 1; });`,
+			"handlers.ts": `import { query } from "telos/api"; import { repo } from "./resources.ts";
+    export const implementation = query({}, async () => { await ${expression}; return 1; });`,
 		});
 		expect(() => compileApplication(root)).toThrow(/TELOS_QUERY_WRITE/);
 	});
@@ -813,8 +819,8 @@ describe("query write restrictions", () => {
 		const root = fixture({
 			"resources.ts": resources,
 			"composition.ts": composition,
-			"handlers.ts": `import { api } from "telos/api"; import { repo } from "./resources.ts";
-    export const implementation = api({ mode: "query" }, async () => { await repo.read(); await repo.find(1); return 1; });`,
+			"handlers.ts": `import { query } from "telos/api"; import { repo } from "./resources.ts";
+    export const implementation = query({}, async () => { await repo.read(); await repo.findFirst(); await repo.find(1); return 1; });`,
 		});
 		expect(() => compileApplication(root)).not.toThrow();
 	});
@@ -826,9 +832,9 @@ describe("query write restrictions", () => {
 					extends: "../../../../tsconfig.base.json",
 					compilerOptions: { paths: { "~telos/*": ["./.telos/gen/~telos/*"] } },
 				}),
-				"handlers.ts": `import { api } from "telos/api"; import { notes } from "~telos/clients";
-    export const change = api({ mode: "command", background: {} }, async () => 1);
-    export const implementation = api({ mode: "query" }, async (): Promise<number> => { await ${expression}; return 1; });`,
+				"handlers.ts": `import { query, command } from "telos/api"; import { notes } from "~telos/clients";
+    export const change = command({ background: {} }, async () => 1);
+    export const implementation = query({}, async (): Promise<number> => { await ${expression}; return 1; });`,
 				"composition.ts": `import { defineModule } from "telos/module"; import { implementation, change } from "./handlers.ts";
     export default defineModule({ name: "notes", endpoints: { get: implementation, change } });`,
 			});
@@ -844,10 +850,10 @@ describe("runtimes", () => {
    import stats from "./stats.ts";
    export default defineApplication({ name: "example", modules: [notes, stats]${runtimes} });`,
 		"stats.ts": `import { defineModule } from "telos/module";
-   import { api } from "telos/api";
+   import { query, rawHttp } from "telos/api";
    import { notes } from "~telos/clients";
-   export const count = api({ mode: "query", expose: true, method: "GET", path: "/count" }, async () => (await notes.get({ id: "a" })).id);
-   export const upload = api({ mode: "raw", expose: true, method: "POST", path: "/upload" }, async (_request: Request) => new Response("ok"));
+   export const count = query({ http: { method: "GET", path: "/count" } }, async () => (await notes.get({ id: "a" })).id);
+   export const upload = rawHttp({ http: { method: "POST", path: "/upload" } }, async (_request: Request) => new Response("ok"));
    export default defineModule({ name: "stats", endpoints: { count, upload } });`,
 	});
 
@@ -899,9 +905,15 @@ describe("runtimes", () => {
 	});
 
 	it("rejects a module in two runtimes, a module in none, an unregistered module, and an empty runtime", () => {
-		const problems = (runtimes: string): string => {
+		const problems = (runtimes: string, inferModules = false): string => {
 			try {
-				compileApplication(fixture(two(`, runtimes: ${runtimes}`)));
+				const files = two(`, runtimes: ${runtimes}`);
+				if (inferModules)
+					files["telos.app.ts"] = files["telos.app.ts"].replace(
+						"modules: [notes, stats], ",
+						"",
+					);
+				compileApplication(fixture(files));
 			} catch (error) {
 				return (error as Error).message;
 			}
@@ -909,6 +921,9 @@ describe("runtimes", () => {
 		};
 		expect(problems("{ a: [notes, stats], b: [stats] }")).toContain(
 			'Module "stats" is in runtime "a" and "b"',
+		);
+		expect(problems("{ a: [notes], b: [notes] }", true)).toContain(
+			'Module "notes" is in runtime "a" and "b"',
 		);
 		expect(problems("{ a: [notes] }")).toContain(
 			"Every module needs a runtime; none holds stats.",
@@ -920,4 +935,305 @@ describe("runtimes", () => {
 			'Runtime name "Api" must be lowercase kebab-case.',
 		);
 	});
+});
+
+describe("bucket and cache declarations", () => {
+	it("registers resources in the manifest and catalog and scopes each runtime to its own declarations", () => {
+		const root = fixture({
+			"telos.app.ts": `import { defineApplication } from "telos/app";
+import { assets, catalog } from "./composition.ts";
+export default defineApplication({ name: "example", modules: [assets, catalog], runtimes: { files: [assets], catalog: [catalog] } });`,
+			"composition.ts": `import { defineModule } from "telos/module";
+import { uploads, products } from "./resources.ts";
+export const assets = defineModule({ name: "assets", discover: false, endpoints: {}, buckets: [uploads] });
+export const catalog = defineModule({ name: "catalog", discover: false, endpoints: {}, caches: [products] });`,
+			"resources.ts": `import { bucket as privateBucket } from "telos/bucket";
+import { cache } from "telos/cache";
+export const uploads = privateBucket("Uploads");
+export const products = cache("Products");`,
+		});
+		const { manifest, directory } = generate(root);
+		expect(manifest.buckets).toMatchObject([
+			{ name: "Uploads", module: "assets", exportName: "uploads" },
+		]);
+		expect(manifest.caches).toMatchObject([
+			{ name: "Products", module: "catalog", exportName: "products" },
+		]);
+		expect(buildCatalog(root, manifest)).toMatchObject({
+			buckets: ["Uploads"],
+			caches: ["Products"],
+			modules: [
+				{ name: "assets", buckets: ["Uploads"] },
+				{ name: "catalog", caches: ["Products"] },
+			],
+		});
+		const files = readFileSync(join(directory, "runtimes/files.ts"), "utf8");
+		const catalog = readFileSync(
+			join(directory, "runtimes/catalog.ts"),
+			"utf8",
+		);
+		expect(files).toContain('"buckets":[{"name":"Uploads"}]');
+		expect(files).not.toContain("Products");
+		expect(catalog).toContain('"caches":[{"name":"Products"}]');
+		expect(catalog).not.toContain("Uploads");
+	});
+
+	it("rejects an unregistered cache referenced by an endpoint", () => {
+		const root = fixture({
+			"handlers.ts": `import { query } from "telos/api";
+import { cache } from "telos/cache";
+export const products = cache("Products");
+export const implementation = query({}, async () => ({ cached: await products.get("product") ?? null }));`,
+		});
+		expect(() => compileApplication(root)).toThrow(/not registered/u);
+	});
+
+	it.each([
+		['uploads.put("key", new Uint8Array())', "bucket.put"],
+		['products.set("key", "value", { ttlSeconds: 1 })', "cache.set"],
+	])("rejects resource writes from queries: %s", (expression, method) => {
+		const root = fixture({
+			"composition.ts": `import { defineModule } from "telos/module";
+import { implementation, uploads, products } from "./handlers.ts";
+export default defineModule({ name: "notes", endpoints: { get: implementation }, buckets: [uploads], caches: [products] });`,
+			"handlers.ts": `import { query } from "telos/api";
+import { bucket } from "telos/bucket";
+import { cache } from "telos/cache";
+export const uploads = bucket("Uploads");
+export const products = cache("Products");
+const write = () => ${expression};
+export const implementation = query({}, async () => { await write(); return 1; });`,
+		});
+		expect(() => compileApplication(root)).toThrow(
+			new RegExp(
+				`cannot call ${method.replace(".", "\\.")}\\(\\)\\.\\n  Reached through handlers\\.ts:7:\\d+`,
+			),
+		);
+	});
+});
+
+describe("coordination declarations", () => {
+	const resources = `import { rateLimit, lock } from "telos/coordination";
+export const quota = rateLimit("Shared", { limit: 10, windowMs: 1000 });
+export const lease = lock("Shared", { leaseMs: 5000 });`;
+	const composition = `import { defineModule } from "telos/module";
+import { implementation } from "./handlers.ts";
+import { quota, lease } from "./resources.ts";
+export default defineModule({ name: "notes", endpoints: { get: implementation }, rateLimits: [quota], locks: [lease] });`;
+	const handler = (mode: string) => `import { ${mode} } from "telos/api";
+import { quota } from "./resources.ts";
+export const implementation = ${mode}(async () => quota.forTenant("trusted").consume("key"));`;
+
+	it("keeps both resource kinds distinct and includes the shared database", () => {
+		const root = fixture({
+			"composition.ts": composition,
+			"resources.ts": resources,
+			"handlers.ts": handler("command"),
+		});
+		const manifest = compileApplication(root);
+		expect(manifest.rateLimits).toMatchObject([
+			{ name: "Shared", module: "notes" },
+		]);
+		expect(manifest.locks).toMatchObject([{ name: "Shared", module: "notes" }]);
+		expect(buildCatalog(root, manifest)).toMatchObject({
+			rateLimits: ["Shared"],
+			locks: ["Shared"],
+			modules: [{ rateLimits: ["Shared"], locks: ["Shared"] }],
+			databases: [
+				{ name: "TelosCoordination", migrations: ["0000_coordination.sql"] },
+			],
+		});
+	});
+
+	it("diagnoses a tenant-scoped write from a query", () => {
+		const root = fixture({
+			"composition.ts": composition,
+			"resources.ts": resources,
+			"handlers.ts": handler("query"),
+		});
+		expect(errors(root)).toContainEqual(
+			expect.objectContaining({ code: "TELOS_QUERY_WRITE" }),
+		);
+	});
+
+	it("requires coordination handles reachable by operations to be registered", () => {
+		const root = fixture({
+			"composition.ts": composition
+				.replace("rateLimits: [quota], ", "rateLimits: [], ")
+				.replace("quota, lease", "lease"),
+			"resources.ts": resources,
+			"handlers.ts": handler("command"),
+		});
+		expect(errors(root)).toContainEqual(
+			expect.objectContaining({ code: "TELOS_RESOURCE_UNREGISTERED" }),
+		);
+	});
+});
+
+it("compiles module schedules into the catalog and rejects invalid schedules", () => {
+	const root = fixture({
+		"telos.app.ts": `import { defineApplication } from "telos/app";
+import { defineModule } from "telos/module";
+import { run } from "./handlers.ts";
+import notes from "./composition.ts";
+const jobs = defineModule({ name: "worker", endpoints: { run } });
+export default defineApplication({ name: "example", modules: [notes, jobs], runtimes: { web: [notes], jobs: [jobs] } });`,
+		"handlers.ts": `import { query, command } from "telos/api";
+export const run = command({ background: {} }, async (input: { quantity: number }) => input.quantity);
+export const read = query({}, async () => true);`,
+	});
+	const path = join(root, "composition.ts");
+	const writeSchedule = (options: string) =>
+		writeFileSync(
+			path,
+			`import { defineModule } from "telos/module";
+import { schedule as timer } from "telos/schedules";
+import { run, read } from "./handlers.ts";
+const periodic = timer("periodic", { ${options} });
+export default defineModule({ name: "notes", endpoints: { read }, schedules: [periodic] });`,
+		);
+	writeSchedule(
+		'command: run, every: "15 minutes", input: { quantity: -2 }, environments: { dev: false, staging: { every: "2 hours" } }',
+	);
+	const manifest = compileApplication(root);
+	expect(manifest.schedules).toMatchObject([
+		{
+			id: "notes.periodic",
+			operation: "worker.run",
+			everyMs: 900_000,
+			input: { quantity: -2 },
+			environments: { dev: false, staging: { everyMs: 7_200_000 } },
+		},
+	]);
+	expect(buildCatalog(root, manifest).modules[0]?.schedules).toEqual(
+		manifest.schedules,
+	);
+	writeSchedule('command: run, everyMs: 60000, input: { quantity: "bad" }');
+	expect(() => compileApplication(root)).toThrow(/Invalid schedule input/u);
+	writeSchedule("command: read, everyMs: 60000");
+	expect(() => compileApplication(root)).toThrow(
+		/background command registered/u,
+	);
+	writeSchedule('command: run, cron: "99 * * * *", input: { quantity: 1 }');
+	expect(() => compileApplication(root)).toThrow(/Invalid cron field/u);
+});
+
+it("discovers direct Telos exports under the registered module's directory", () => {
+	const declaration =
+		'import { query as operation } from "telos/api";\nexport const lookup = operation({}, async () => "ok");';
+	const root = fixture({
+		"composition.ts":
+			'import { defineModule } from "telos/module"; export default defineModule({ name: "notes", endpoints: "./operations" });',
+		"operations/nested/search.ts": declaration,
+		"operations/index.ts":
+			'export { lookup as alias } from "./nested/search.ts";',
+		"operations/sample.test.ts": declaration,
+		"operations/unrelated.ts":
+			"function query() { return 42; } export const lookup = query();",
+		"outside.ts": declaration,
+	});
+	expect(
+		compileApplication(root).apis.map(({ address, file, expose }) => ({
+			address,
+			file,
+			expose,
+		})),
+	).toEqual([
+		{
+			address: "notes.lookup",
+			file: "operations/nested/search.ts",
+			expose: false,
+		},
+	]);
+	writeFileSync(join(root, "operations/second.ts"), declaration);
+	expect(() => compileApplication(root)).toThrow(
+		/operations\/second\.ts:2:.*Duplicate endpoint "notes.lookup".*operations\/nested\/search\.ts:2/u,
+	);
+});
+
+it("assigns discovered declarations to the nearest registered module and honors category overrides", () => {
+	const root = fixture({
+		"telos.app.ts": `import { defineApplication } from "telos/app";
+import parent from "./shop/module.ts";
+import child from "./shop/reports/module.ts";
+export default defineApplication({name: "example", modules: [parent, child]});`,
+		"shop/module.ts":
+			'import {defineModule} from "telos/module"; export default defineModule({name: "shop", secrets: []});',
+		"shop/inventory.ts": `import {command} from "telos/api"; import {schedule} from "telos/schedules";
+import {secret} from "telos/secret";
+export const ignored = secret("Unused");
+export const refresh = command({ background: {}}, async () => true);
+export const hourly = schedule("hourly", {command: refresh, every: "1 hour"});`,
+		"shop/reports/module.ts":
+			'import {defineModule} from "telos/module"; export default defineModule({name: "reports"});',
+		"shop/reports/resources.ts":
+			'import {secret} from "telos/secret"; export const token = secret("ReportToken");',
+	});
+	const manifest = compileApplication(root);
+	expect(manifest.apis.map((api) => api.address)).toEqual(["shop.refresh"]);
+	expect(manifest.secrets).toMatchObject([
+		{ name: "ReportToken", module: "reports" },
+	]);
+	expect(manifest.schedules).toMatchObject([
+		{ id: "shop.hourly", operation: "shop.refresh" },
+	]);
+});
+
+it("requires unambiguous ownership for modules that share a directory", () => {
+	const root = fixture({
+		"composition.ts": `import {defineModule} from "telos/module"; export const a = defineModule({name: "a"}); export const b = defineModule({name: "b"});`,
+		"telos.app.ts": `import {defineApplication} from "telos/app"; import {a,b} from "./composition.ts"; export default defineApplication({name: "example", modules:[a,b]});`,
+		"a/resources.ts":
+			'import {secret} from "telos/secret"; export const token = secret("Token");',
+	});
+	expect(() => compileApplication(root)).toThrow(/Ambiguous owner/u);
+	writeFileSync(
+		join(root, "composition.ts"),
+		`import {defineModule} from "telos/module"; export const a = defineModule({name:"a", discover:"./a"}); export const b = defineModule({name:"b", discover:false});`,
+	);
+	expect(compileApplication(root).secrets).toMatchObject([
+		{ module: "a", name: "Token" },
+	]);
+});
+
+it("discovers operation policies and describes the receiving runtime's quota in OpenAPI", () => {
+	const root = fixture({
+		"composition.ts": `import { defineModule } from "telos/module";
+export default defineModule({ name: "notes" });`,
+		"handlers.ts": `import { query } from "telos/api";
+import { cache } from "telos/cache";
+import { rateLimit } from "telos/coordination";
+export const data = cache("Data");
+export const quota = rateLimit("Quota", { limit: 5, windowMs: 5000 });
+export const get = query({
+  http: { method: "GET", path: "/get" },
+  cache: { store: data, ttlSeconds: 30, scope: "public" },
+  rateLimit: { limiter: quota, scope: async () => "verified" },
+}, async () => 1);`,
+	});
+	const { manifest } = generate(root);
+	expect(manifest.apis[0]).toMatchObject({
+		cache: { store: "Data", ttlSeconds: 30, scope: "public" },
+		rateLimit: { limiter: "Quota", scope: "scoped" },
+	});
+	expect(
+		readFileSync(join(root, ".telos/gen/~telos/openapi.ts"), "utf8"),
+	).toContain("Retry-After");
+});
+
+it("checks query effects in policy scope callbacks", () => {
+	const root = fixture({
+		"composition.ts": `import { defineModule } from "telos/module";
+export default defineModule({name: "notes"});`,
+		"handlers.ts": `import { query } from "telos/api";
+import { cache } from "telos/cache";
+export const store = cache("Store");
+export const get = query({cache: {store, ttlSeconds: 5, scope: async () => {
+	await store.delete("forbidden");
+	return "verified";
+}}}, async () => 1);`,
+	});
+	expect(errors(root)).toContainEqual(
+		expect.objectContaining({ code: "TELOS_QUERY_WRITE" }),
+	);
 });

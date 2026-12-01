@@ -1,6 +1,4 @@
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { buildCatalog, catalogPath, generate } from "@telos/compiler";
+import { buildCatalog, generate } from "@telos/compiler";
 import {
 	type Assignment,
 	assignProviders,
@@ -23,6 +21,7 @@ import {
 	readPlacement,
 	targetStage,
 } from "telos/platform";
+import { checkMigrations } from "./migrations.ts";
 import { toolChecks } from "./tools.ts";
 
 export type DoctorReport = {
@@ -34,42 +33,35 @@ export type DoctorReport = {
 export async function doctor(
 	root: string,
 	stage?: string,
+	manifest = generate(root).manifest,
 ): Promise<DoctorReport> {
 	const checks: HostCheck[] = [];
-	const { manifest } = generate(root);
 	const catalog = buildCatalog(root, manifest);
 	checks.push({
 		name: "app",
 		ok: true,
 		detail: `${catalog.application}: ${catalog.modules.length} module(s), ${catalog.routes.length} route(s)`,
 	});
-	checks.push(
-		existsSync(catalogPath(root))
-			? {
-					name: "catalog baseline",
-					ok: true,
-					detail: "telos.catalog.json present",
-				}
-			: {
-					name: "catalog baseline",
-					ok: false,
-					detail: "no telos.catalog.json; run telos catalog and commit it",
-				},
-	);
-	const drift = spawnSync("bun", ["telos", "db", "check"], {
-		cwd: root,
-		encoding: "utf8",
-	});
-	checks.push(
-		drift.status === 0
-			? { name: "migrations", ok: true, detail: "schema and migrations agree" }
-			: {
-					name: "migrations",
-					ok: false,
-					detail:
-						"schema has changes no migration captures; run telos db make-migration <name>",
-				},
-	);
+	const migrations = await checkMigrations(root, manifest.databases);
+	const failures = migrations.filter((check) => check.status !== "ok");
+	if (failures.length === 0)
+		checks.push({
+			name: "migrations",
+			ok: true,
+			detail: "schema and migrations agree",
+		});
+	for (const check of failures) {
+		const hint =
+			manifest.databases.length > 1 ? ` --database ${check.database}` : "";
+		checks.push({
+			name: `migrations (${check.database})`,
+			ok: false,
+			detail:
+				check.status === "error"
+					? `could not check migrations: ${check.detail}`
+					: `schema has changes no migration captures; run telos db make-migration <name>${hint}`,
+		});
+	}
 	const host = await loadHost(root, stage);
 	checks.push(...(await host.check()));
 
@@ -174,15 +166,15 @@ export async function doctor(
 						ok: false,
 						detail:
 							missing.status === "missing"
-								? `no resource ${missing.resource} in ${where}; create it: telos resource create database ${missing.resource} --env ${where} --on <provider>`
+								? `no resource ${missing.resource} in ${where}; create it in Telos Console`
 								: missing.status === "not-ready"
 									? `resource ${missing.resource} is ${missing.state.status}`
 									: missing.status === "removal-failed"
-										? `removing resource ${missing.resource} in ${where} failed (${missing.error}); delete it again: telos resource destroy database ${missing.resource} --env ${where}`
+										? `removing resource ${missing.resource} in ${where} failed (${missing.error}); retry deletion in Telos Console`
 										: missing.status === "foreign" ||
 												missing.status === "conflict"
 											? missing.problem
-											: `resource ${missing.resource} has no connection; provision it again: telos resource create database ${missing.resource} --env ${where}`,
+											: `resource ${missing.resource} has no connection; provision it again in Telos Console`,
 					});
 				}
 			}

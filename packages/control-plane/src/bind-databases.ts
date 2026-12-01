@@ -6,6 +6,7 @@ import {
 	type ProviderSpec,
 	previewBaseProblem,
 	previewDataRule,
+	type ResourceKind,
 	type ResourceRecord,
 	sameTarget,
 	targetStage,
@@ -15,8 +16,9 @@ import { materializeProvider } from "./document.ts";
 import { updatePreview } from "./previews.ts";
 import {
 	accessBindings,
-	type BoundDatabase,
+	type BoundResource,
 	DEPLOY_TAKE_OVER,
+	isBoundDatabase,
 	provisionResource,
 	type ResourceRunner,
 	type Unbound,
@@ -32,13 +34,14 @@ import { readStageSecret } from "./secrets.ts";
  * its base's instance or own one (`PreviewResourceUse`), keeps that on its
  * record, and makes any instance it owns on its first deploy.
  */
-export async function bindDatabases(options: {
+export async function bindResources(options: {
 	readonly root: string;
 	readonly host: Host;
 	readonly project: string;
 	/** The environment or preview deploying, resolved once by the caller. */
 	readonly scope: StageScope;
 	readonly declared: readonly string[];
+	readonly kind?: ResourceKind;
 	readonly runner?: ResourceRunner;
 	/** How a recorded provider spec becomes a provider; its package by default. */
 	readonly materialize?: (
@@ -46,8 +49,8 @@ export async function bindDatabases(options: {
 		where: string,
 	) => Promise<Provider>;
 	readonly log?: (message: string) => void;
-}): Promise<readonly BoundDatabase[]> {
-	const { root, host, project, scope, declared } = options;
+}): Promise<readonly BoundResource[]> {
+	const { root, host, project, scope, declared, kind = "database" } = options;
 	const { target, entry } = scope;
 	const stage = targetStage(target);
 	const log = options.log ?? (() => undefined);
@@ -57,7 +60,7 @@ export async function bindDatabases(options: {
 		(async (spec, where) =>
 			(await materializeProvider(spec, { root, host, where })) as Provider);
 	// In the order the application declares them.
-	const ordered = (all: readonly BoundDatabase[]) =>
+	const ordered = (all: readonly BoundResource[]) =>
 		declared.flatMap((name) =>
 			all.filter((database) => database.declared === name),
 		);
@@ -66,6 +69,7 @@ export async function bindDatabases(options: {
 			target,
 			bindings: entry.bindings,
 			declared,
+			kind,
 			instances: await host.records.listResources(project),
 			uses,
 			...(scope.previewSettings
@@ -85,7 +89,8 @@ export async function bindDatabases(options: {
 			project,
 			resolved.names,
 		);
-		if (unbound.length > 0) throw new Error(unboundMessage(stage, unbound));
+		if (unbound.length > 0)
+			throw new Error(unboundMessage(stage, unbound, kind));
 		return ordered(bound);
 	}
 	const { previewSettings } = scope;
@@ -120,33 +125,35 @@ export async function bindDatabases(options: {
 		);
 		const base = instances.find(
 			(instance) =>
-				instance.kind === "database" &&
+				instance.kind === kind &&
 				instance.name === resource &&
-				instance.owner.name === previewSettings.base &&
+				(kind === "database"
+					? instance.owner.kind === "environment" &&
+						instance.owner.name === previewSettings.base
+					: sameTarget(instance.owner, target)) &&
 				instance.status === "ready",
 		);
 		if (from && base) wanted.set(resource, base);
 	}
-	for (const [resource, base] of wanted) {
+	for (const [resource, source] of wanted) {
 		const use = first.uses.find(
-			(candidate) =>
-				candidate.kind === "database" && candidate.name === resource,
+			(candidate) => candidate.kind === kind && candidate.name === resource,
 		);
 		const fork = use?.use === "own" && use.data === "fork";
 		log(
-			`database ${resource}: ${fork ? `forking ${previewSettings.base}'s` : "creating a fresh one"} for ${stage}`,
+			`${kind} ${resource}: ${fork ? `forking ${previewSettings.base}'s` : "creating a fresh one"} for ${stage}`,
 		);
 		await provisionResource({
 			root,
 			host,
 			project,
 			target,
-			kind: "database",
+			kind,
 			name: resource,
-			spec: base.provider,
+			spec: source.provider,
 			provider: await materialize(
-				base.provider,
-				`database ${resource} in ${previewSettings.base}`,
+				source.provider,
+				`${kind} ${resource} in ${targetStage(source.owner)}`,
 			),
 			readSecret: readStageSecret,
 			claim: newClaim("deploy"),
@@ -154,7 +161,7 @@ export async function bindDatabases(options: {
 			...(fork
 				? {
 						forkOf: {
-							kind: "database",
+							kind,
 							name: resource,
 							owner: { kind: "environment", name: previewSettings.base },
 						},
@@ -182,7 +189,13 @@ export async function bindDatabases(options: {
 	];
 	if (unbound.length > 0)
 		throw new Error(
-			`${unboundMessage(stage, unbound)}\nA preview copies its base environment's resources: create them in ${previewSettings.base}.`,
+			`${unboundMessage(stage, unbound, kind)}\nA preview needs its base environment's resources: create them in ${previewSettings.base}.`,
 		);
 	return ordered(settled.bound);
+}
+
+export async function bindDatabases(
+	options: Omit<Parameters<typeof bindResources>[0], "kind">,
+) {
+	return (await bindResources(options)).filter(isBoundDatabase);
 }

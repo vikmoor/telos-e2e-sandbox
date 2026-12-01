@@ -1,17 +1,29 @@
 import { resolve } from "node:path";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Hono } from "hono";
+import { bucketResourceKey } from "../../bucket/index.ts";
+import { cacheResourceKey } from "../../cache/index.ts";
 import { CLOCK_RESOURCE_KEY, SystemClock } from "../../clock/index.ts";
+import { COORDINATION_DATABASE } from "../../coordination/schema.ts";
+import { bindCoordination, hasCoordination } from "../../coordination/store.ts";
 import {
 	DATABASE_META,
 	type DatabaseMeta,
 	databaseResourceKey,
 	relayOutboxes,
 } from "../../database/index.ts";
+import type { Mailer } from "../../email/index.ts";
+import { bindMailers } from "../../email/worker.ts";
+import { EVENTS_RESOURCE, type Subscription } from "../../events/index.ts";
+import { EventStore } from "../../events/store.ts";
 import { JOBS_DATABASE } from "../../jobs/schema.ts";
 import { JobStore } from "../../jobs/store.ts";
 import { constructPort, type Port, portResourceKey } from "../../port/index.ts";
 import { secretResourceKey } from "../../secret/index.ts";
+import { setTraceRuntime } from "../../trace/index.ts";
+import { localCache, upstashCache } from "../data/cache.ts";
+import { localBucket } from "../data/local-bucket.ts";
+import type { BucketBinding, CacheBinding } from "../data/types.ts";
 import type { ExposedRoute } from "../http/index.ts";
 import { type ControlRequest, control } from "../runtime/control.ts";
 import {
@@ -29,9 +41,15 @@ import { type InvocationResult, JOBS_RESOURCE } from "../runtime/invoke.ts";
 import type { HostManifest } from "./index.ts";
 import { applyMigrations, type MigrationClient } from "./migrate.ts";
 
-/** What a deployed process receives from its provider: connection strings and secret values by name. */
+export type { BucketBinding, CacheBinding } from "../data/types.ts";
+
+/** What a deployed process receives from its provider, by declaration name. */
 export type DeployedBindings = {
 	readonly jobsWorker?: boolean;
+	readonly scheduleEnvironment?: string;
+	readonly emailMode?: "local" | "resend";
+	readonly buckets?: Readonly<Record<string, BucketBinding>>;
+	readonly caches?: Readonly<Record<string, CacheBinding>>;
 	readonly databases: Readonly<Record<string, { readonly url: string }>>;
 	readonly secrets: Readonly<Record<string, string>>;
 };
@@ -43,6 +61,7 @@ export type DeployedModules = {
 		Record<string, { readonly [DATABASE_META]: DatabaseMeta }>
 	>;
 	readonly ports: Readonly<Record<string, Port<object>>>;
+	readonly mailers?: Readonly<Record<string, Mailer>>;
 	readonly server: () => Promise<unknown>;
 	readonly http: () => Promise<{
 		readonly exposedApiRoutes: readonly ExposedRoute[];
@@ -51,6 +70,7 @@ export type DeployedModules = {
 };
 
 export type DeployedApp = {
+	readonly events?: EventStore;
 	readonly jobs?: JobStore;
 	readonly control: (request: ControlRequest) => Promise<InvocationResult>;
 	/** Give this runtime its way to the other runtimes of a split application. The provider calls it once at start. */
@@ -127,14 +147,74 @@ export async function openDeployedDatabase(
  */
 export async function startDeployed(options: {
 	readonly manifest: HostManifest;
+	readonly jobsOperator?: true;
 	readonly modules: DeployedModules;
 	readonly bindings?: DeployedBindings;
+	readonly fileHttp?: (request: Request) => Promise<Response | undefined>;
 }): Promise<DeployedApp> {
+	setTraceRuntime(
+		options.manifest.app.name,
+		options.manifest.runtime ?? "application",
+	);
 	const bindings = options.bindings ?? readBindingsFromEnvironment();
 	resetResources();
 	resetEndpoints();
+	const mailers = (options.manifest.mailers ?? []).map(({ name }) => {
+		const handle = options.modules.mailers?.[name];
+		if (handle?.kind !== "mailer" || handle.name !== name)
+			throw new Error(`Runtime entry has no declaration for mailer "${name}".`);
+		return handle;
+	});
+	const mailJobs = bindMailers(mailers, bindings.emailMode ?? "resend");
 	bindResource(CLOCK_RESOURCE_KEY, new SystemClock());
+	for (const { name } of options.manifest.buckets ?? []) {
+		const binding = bindings.buckets?.[name];
+		if (!binding) throw new Error(`No binding for bucket "${name}".`);
+		switch (binding.kind) {
+			case "local":
+				bindResource(bucketResourceKey(name), localBucket(binding));
+				break;
+			case "s3": {
+				const { s3Bucket } = await import("../data/s3.ts");
+				bindResource(bucketResourceKey(name), s3Bucket(binding));
+				break;
+			}
+			default:
+				throw new Error(`Unsupported binding for bucket "${name}".`);
+		}
+	}
+	for (const { name } of options.manifest.caches ?? []) {
+		const binding = bindings.caches?.[name];
+		if (!binding) throw new Error(`No binding for cache "${name}".`);
+		switch (binding.kind) {
+			case "local":
+				bindResource(
+					cacheResourceKey(name),
+					localCache(Date.now, binding.directory),
+				);
+				break;
+			case "upstash":
+				bindResource(cacheResourceKey(name), upstashCache(binding));
+				break;
+			default:
+				throw new Error(`Unsupported binding for cache "${name}".`);
+		}
+	}
 	const connections: DeployedConnection[] = [];
+	if (hasCoordination(options.manifest)) {
+		const binding = bindings.databases[COORDINATION_DATABASE];
+		if (!binding)
+			throw new Error(
+				`Missing ${COORDINATION_DATABASE} binding for coordination.`,
+			);
+		const connection = await openDeployedDatabase(binding.url);
+		connections.push(connection);
+		bindCoordination(
+			connection.migrations,
+			options.manifest.app.name,
+			options.manifest,
+		);
+	}
 	for (const database of options.manifest.databases) {
 		const binding = bindings.databases[database.name];
 		if (!binding)
@@ -164,13 +244,36 @@ export async function startDeployed(options: {
 	}
 	const server = (await options.modules.server()) as {
 		registerEndpoints?: () => void;
+		loadSubscriptions?: () => Promise<Record<string, Subscription>>;
 	};
 	server?.registerEndpoints?.();
 	const http = await options.modules.http();
 	const app = http.default();
+	let events: EventStore | undefined;
+	let stopEvents: (() => Promise<void>) | undefined;
+	if (options.manifest.databases.some((database) => database.events)) {
+		events = new EventStore(
+			options.manifest,
+			(await server.loadSubscriptions?.()) ?? {},
+		);
+		bindResource(EVENTS_RESOURCE, events);
+		if (
+			bindings.jobsWorker !== false &&
+			options.manifest.databases.some(
+				({ name, events }) =>
+					events && bindings.databases[name]?.url.startsWith("pglite://"),
+			)
+		)
+			stopEvents = events.start();
+	}
 	let jobs: JobStore | undefined;
 	let stopWorker: (() => Promise<void>) | undefined;
-	if (endpointContracts().some((c) => c.background)) {
+
+	if (
+		options.jobsOperator ||
+		mailers.length ||
+		endpointContracts().some((c) => c.background)
+	) {
 		const binding = bindings.databases[JOBS_DATABASE];
 		if (!binding)
 			throw new Error(
@@ -179,7 +282,19 @@ export async function startDeployed(options: {
 		const connection = await openDeployedDatabase(binding.url);
 		connections.push(connection);
 		// Every runtime shares the queue; each runs only the jobs whose code it holds.
-		jobs = new JobStore(connection.migrations, undefined, localOperations);
+		jobs = new JobStore(
+			connection.migrations,
+			undefined,
+			localOperations,
+			{
+				definitions: options.manifest.schedules ?? [],
+				environment:
+					process.env.TELOS_ENVIRONMENT ??
+					bindings.scheduleEnvironment ??
+					"local",
+			},
+			mailJobs,
+		);
 		jobs.relay = relayOutboxes;
 		bindResource(JOBS_RESOURCE, jobs);
 		// Serverless providers explicitly drain jobs in an invocation; no detached work.
@@ -193,12 +308,16 @@ export async function startDeployed(options: {
 	);
 	return {
 		...(jobs ? { jobs } : {}),
-		control: (request) => control(request, jobs),
+		...(events ? { events } : {}),
+		control: (request) =>
+			control(request, jobs, events, mailers, options.manifest.databases),
 		connect: (transport) => setRemoteTransport(transport),
-		fetch: (request) => app.fetch(request),
+		fetch: async (request) =>
+			(await options.fileHttp?.(request)) ?? app.fetch(request),
 		routes: http.exposedApiRoutes,
 		dispose: async () => {
 			await stopWorker?.();
+			await stopEvents?.();
 			setRemoteTransport(undefined);
 			resetLoadedEndpoints();
 			resetResources();

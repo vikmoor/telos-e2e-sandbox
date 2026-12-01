@@ -1,27 +1,18 @@
-import * as clack from "@clack/prompts";
 import { generate } from "@telos/compiler";
 import {
 	confirmResourceOwner,
 	destroyResource,
 	forgetResource,
-	loadHost,
 	materializeProvider,
 	provisionResource,
 	readStageSecret,
 	stageTarget,
 } from "@telos/control-plane";
 import {
-	adoptExternalResource,
-	cliTakeOver,
 	connectionOptionProblems,
 	consoleJobTakeOver,
-	consoleWorkProblem,
-	databaseUrlProblem,
-	EXTERNAL_PROVIDER,
-	externalDatabaseRef,
 	type Host,
 	instanceStage,
-	instancesOf,
 	isResourceKind,
 	KNOWN_PROVIDERS,
 	newClaim,
@@ -29,6 +20,7 @@ import {
 	type ProviderSpec,
 	placementOf,
 	previewInstanceProblem,
+	RESOURCE_KINDS,
 	type ResourceKind,
 	type ResourceRecord,
 	readPlacement,
@@ -38,19 +30,13 @@ import {
 	targetStage,
 } from "telos/platform";
 import { parseArgs } from "../args.ts";
+import { consoleReader, printConsole, projectPath } from "../console-client.ts";
 import { runnerHost, runnerResourceJob } from "../console-runner.ts";
 import type { Command } from "../index.ts";
-import { readValue } from "./secret.ts";
 
-const USAGE = [
-	"Usage: telos resource list [--env <name>] [--json]",
-	"       telos resource create database <Name> --env <name> --on <provider> [--region <r>] [--connection <id>] [--fork <environment>] [--take-over]",
-	"       telos resource create database <Name> --env <name> --on external   (an external database, one you already run; prompts for its URL, or reads stdin)",
-	"       telos resource destroy database <Name> --env <name> [--yes] [--take-over]",
-	"  --take-over takes over a create or delete left in flight by work that has stopped.",
-	"  --project <name> names the project when there is no application here.",
-].join("\n");
-
+const USAGE =
+	"Usage: telos resource list --env <name> [--project <name>] [--workspace <slug>]";
+const CONSOLE_ONLY = "Create or remove hosted resources in Telos Console.";
 /**
  * What `--env` names, resolved once with everything the workspace knows:
  * the environments its config document declares and its preview records.
@@ -71,7 +57,7 @@ async function targetOf(
  * (`ConsoleResourceJob`), checked against the records
  * (`confirmResourceOwner`) and never classified again; refused, before
  * any work, when the job is for other work or the records say the stage is
- * someone else's. By hand, what `targetOf` resolves the name to.
+ * someone else's.
  */
 export async function workTarget(
 	host: Host,
@@ -84,13 +70,10 @@ export async function workTarget(
 	},
 ): Promise<Target> {
 	const job = runnerResourceJob();
-	if (!job) {
-		if (runnerHost())
-			throw new Error(
-				"This console job names no instance and owner to work on: it is not a resource job's.",
-			);
-		return targetOf(host, project, stage);
-	}
+	if (!job)
+		throw new Error(
+			"This console job names no instance and owner to work on: it is not a resource job's.",
+		);
 	if (
 		job.action !== work.action ||
 		job.project !== project ||
@@ -129,25 +112,10 @@ function describe(instance: ResourceRecord): string {
 	return `  ${instanceStage(instance).padEnd(14)} ${instance.kind} ${instance.name.padEnd(16)} ${instance.status.padEnd(12)} ${where}${notes ? `  (${notes})` : ""}`;
 }
 
-/** Connect once, so a wrong URL is found now rather than by the next deploy's migrations. */
-async function checkConnection(url: string): Promise<void> {
-	const { openDeployedDatabase } = await import("telos/internal/deployed");
-	try {
-		const connection = await Promise.race([
-			openDeployedDatabase(url),
-			new Promise<never>((_resolve, reject) =>
-				setTimeout(() => reject(new Error("timed out after 10s")), 10_000),
-			),
-		]);
-		await connection.migrations.query("select 1");
-	} catch (error) {
-		throw new Error(
-			`Could not connect to the database: ${(error as Error).message}. Pass --no-check to record it anyway.`,
-		);
-	}
-}
-
-function specFrom(flags: Readonly<Record<string, string>>): ProviderSpec {
+function specFrom(
+	kind: ResourceKind,
+	flags: Readonly<Record<string, string>>,
+): ProviderSpec {
 	const name = flags.on;
 	if (!name) throw new Error(USAGE);
 	const allowed = KNOWN_PROVIDERS[name];
@@ -155,9 +123,13 @@ function specFrom(flags: Readonly<Record<string, string>>): ProviderSpec {
 		throw new Error(
 			`Unknown provider "${name}". Known: ${Object.keys(KNOWN_PROVIDERS).join(", ")}.`,
 		);
+	if (!allowed.includes(kind))
+		throw new Error(`Provider "${name}" cannot provision a ${kind}.`);
 	const options: Record<string, unknown> = {
 		...(flags.region ? { region: flags.region } : {}),
-		...(flags.connection ? { connection: flags.connection } : {}),
+		...(flags.connection || name === "upstash"
+			? { connection: flags.connection ?? "upstash" }
+			: {}),
 	};
 	const problems = connectionOptionProblems(name, options, `--on ${name}`);
 	if (problems.length > 0) throw new Error(problems.join("\n"));
@@ -180,74 +152,46 @@ async function providerOf(
  */
 export const resource: Command = {
 	name: "resource",
-	summary:
-		"A project's resources, kept apart from its code: list | create database <Name> --env <name> --on <provider> | destroy database <Name> --env <name>",
+	summary: "Inspect hosted resources in a Console environment",
+	help: USAGE,
 	async run({ root, args }) {
 		const { flags, positionals } = parseArgs(args);
 		const [subcommand, kind, name] = positionals;
+		if (subcommand === "list") {
+			const environment = flags.stage;
+			if (positionals.length !== 1 || !environment || environment === "true")
+				throw new Error(USAGE);
+			const client = consoleReader(flags.workspace);
+			printConsole(
+				await client.get(
+					`${projectPath(root, flags.project)}/environments/${encodeURIComponent(environment)}/instances`,
+				),
+			);
+			return;
+		}
+		if (subcommand !== "create" && subcommand !== "destroy")
+			throw new Error(USAGE);
+
+		const host =
+			process.env.TELOS_JOB_TOKEN && process.env.TELOS_API_URL
+				? runnerHost()
+				: undefined;
+		const job = process.env.TELOS_JOB;
+		if (!host || !job) throw new Error(CONSOLE_ONLY);
 		const project = flags.project ?? generate(root).manifest.app.name;
-		// A console job names its workspace itself; otherwise it is the application's.
-		const runner = runnerHost();
-		const host = runner ?? (await loadHost(root));
-		/**
-		 * Outside a console job, the CLI has no queue: it refuses to create,
-		 * record, delete, or forget an instance while the console's queues
-		 * show work on the same instance or a deploy of the project running.
-		 * That is a check, not the console's admission (see
-		 * `consoleWorkProblem`).
-		 */
-		const outOfConsoleWay = async (ref: {
-			readonly kind: "database";
-			readonly name: string;
-			readonly owner: Target;
-		}) => {
-			if (runner) return;
-			const problem = await consoleWorkProblem(host, project, ref);
-			if (problem) throw new Error(problem);
-		};
 		const log = (message: string) => console.log(`  ${message}`);
-		/**
-		 * Who this operation is (see `OperationClaim`): a console job by its
-		 * id, so a job run again resumes its own work, and may take over what
-		 * the console's queues show has stopped; by hand, a fresh claim that
-		 * takes over nothing unless told to (`--take-over`).
-		 */
-		const job = runner ? process.env.TELOS_JOB : undefined;
-		const claiming = () =>
-			job
-				? {
-						claim: newClaim("job", job),
-						takeOver: consoleJobTakeOver(host, project),
-					}
-				: {
-						claim: newClaim("cli"),
-						takeOver: cliTakeOver(flags["take-over"] === "true"),
-					};
+		const claiming = () => ({
+			claim: newClaim("job", job),
+			takeOver: consoleJobTakeOver(host, project),
+		});
 		switch (subcommand) {
-			case "list": {
-				const all = await host.records.listResources(project);
-				const shown = flags.stage
-					? instancesOf(all, await targetOf(host, project, flags.stage))
-					: all;
-				if (flags.json === "true") {
-					console.log(JSON.stringify(shown, null, "\t"));
-					return;
-				}
-				if (shown.length === 0) {
-					console.log(
-						`no resources for ${project}${flags.stage ? ` in ${flags.stage}` : ""} on ${host.describe()}`,
-					);
-					return;
-				}
-				console.log(`resources of ${project} on ${host.describe()}`);
-				for (const instance of shown) console.log(describe(instance));
-				return;
-			}
 			case "create": {
 				const environment = flags.stage;
 				if (!kind || !name || !environment) throw new Error(USAGE);
 				if (!isResourceKind(kind))
-					throw new Error(`"${kind}" is not a resource kind. Kinds: database.`);
+					throw new Error(
+						`"${kind}" is not a resource kind. Kinds: ${RESOURCE_KINDS.join(", ")}.`,
+					);
 				// A preview's own instance is recorded as the preview's, so it goes with it.
 				const target = await workTarget(host, project, environment, {
 					action: "create",
@@ -261,6 +205,8 @@ export const resource: Command = {
 					name,
 				);
 				// A fork is made from an environment's instance; the name is classified like any other.
+				if (flags.fork && kind !== "database")
+					throw new Error("--fork applies to database resources.");
 				const forkOwner = flags.fork
 					? await targetOf(host, project, flags.fork)
 					: undefined;
@@ -276,23 +222,6 @@ export const resource: Command = {
 							name,
 						)
 					: undefined;
-				if (flags.on === EXTERNAL_PROVIDER) {
-					// An external database: nothing is created, only its access (its connection URL) is kept. Only an environment holds one.
-					const ref = externalDatabaseRef({ kind, name, owner: target });
-					const url = (await readValue(`${name} connection URL`)).trim();
-					const problem = databaseUrlProblem(url);
-					if (problem) throw new Error(problem);
-					if (flags["no-check"] !== "true") await checkConnection(url);
-					await outOfConsoleWay(ref);
-					const adopted = await adoptExternalResource(host, project, {
-						...ref,
-						access: { url },
-					});
-					console.log(
-						`${kind} ${name} is ${adopted.status} in ${environment}: an external database on ${adopted.details?.host}`,
-					);
-					return;
-				}
 				// A preview's own instance agrees with what its deploy recorded for it.
 				if (target.kind === "preview") {
 					const record = (await host.records.getPreview(
@@ -313,10 +242,9 @@ export const resource: Command = {
 				}
 				// Retrying, or forking, takes the provider already on record; a new resource names one.
 				const spec = flags.on
-					? specFrom(flags)
+					? specFrom(kind, flags)
 					: (existing?.provider ?? base?.provider);
 				if (!spec) throw new Error(USAGE);
-				await outOfConsoleWay({ kind, name, owner: target });
 				console.log(
 					`${existing ? "provisioning" : "creating"} ${kind} ${name} in ${environment} on ${placementOf(spec).provider}`,
 				);
@@ -348,7 +276,14 @@ export const resource: Command = {
 				const environment = flags.stage;
 				if (!kind || !name || !environment) throw new Error(USAGE);
 				if (!isResourceKind(kind))
-					throw new Error(`"${kind}" is not a resource kind. Kinds: database.`);
+					throw new Error(
+						`"${kind}" is not a resource kind. Kinds: ${RESOURCE_KINDS.join(", ")}.`,
+					);
+				const target = await workTarget(host, project, environment, {
+					action: "destroy",
+					kind,
+					name,
+				});
 				const instance = await host.records.getResource(
 					project,
 					environment,
@@ -358,27 +293,6 @@ export const resource: Command = {
 				if (!instance)
 					throw new Error(`There is no ${kind} ${name} in ${environment}.`);
 				console.log(describe(instance));
-				const target = await workTarget(host, project, environment, {
-					action: "destroy",
-					kind,
-					name,
-				});
-				await outOfConsoleWay({ kind, name, owner: target });
-				if (flags.yes !== "true") {
-					if (!process.stdin.isTTY)
-						throw new Error("Pass --yes to destroy without a prompt.");
-					const go = await clack.confirm({
-						message:
-							instance.source === "telos"
-								? `Delete ${kind} ${name} in ${environment}? All of its data will be lost.`
-								: `Forget ${kind} ${name} in ${environment}? The database itself is left as it is.`,
-						initialValue: false,
-					});
-					if (clack.isCancel(go) || !go) {
-						console.log("kept");
-						return;
-					}
-				}
 				// Telos never created an external database: its record and access go, the database stays.
 				if (instance.source !== "telos") {
 					await forgetResource({

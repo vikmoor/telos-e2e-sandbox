@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { staticObjectEntries } from "./ast.ts";
-import { walkValueDependencies } from "./dependencies.ts";
+import { operationRoots, walkValueDependencies } from "./dependencies.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import type {
 	ApiManifest,
@@ -13,7 +13,20 @@ import { factoryOf } from "./symbols.ts";
 
 export type ResourceOwner = {
 	readonly module: string;
-	readonly kind: "database" | "port" | "repository" | "reader" | "secret";
+	readonly kind:
+		| "database"
+		| "port"
+		| "repository"
+		| "reader"
+		| "secret"
+		| "auditLog"
+		| "fileCollection"
+		| "bucket"
+		| "cache"
+		| "rateLimit"
+		| "lock"
+		| "topic"
+		| "mailer";
 	readonly name: string;
 };
 
@@ -82,11 +95,11 @@ export function checkResourceOwnership(
 
 	for (const api of apis) {
 		if (!strictModules.has(api.module)) continue;
-		const handler = endpoints.get(api.address)?.arguments[1];
-		if (!handler) continue;
+		const call = endpoints.get(api.address);
+		if (!call) continue;
 		walkValueDependencies(
 			program,
-			[{ node: handler, label: api.address }],
+			operationRoots(program.getTypeChecker(), call, api.address),
 			(node) => {
 				if (
 					ts.isCallExpression(node) &&
@@ -121,7 +134,17 @@ export function checkCrossModuleTypeImports(
 	root: string,
 	manifest: Pick<
 		ApplicationManifest,
-		"modules" | "databases" | "repositories" | "readers" | "secrets"
+		| "modules"
+		| "databases"
+		| "repositories"
+		| "readers"
+		| "secrets"
+		| "buckets"
+		| "caches"
+		| "rateLimits"
+		| "locks"
+		| "auditLogs"
+		| "mailers"
 	>,
 	diagnostics: Diagnostics,
 ): void {
@@ -143,6 +166,12 @@ export function checkCrossModuleTypeImports(
 		["repository", manifest.repositories],
 		["reader", manifest.readers],
 		["secret", manifest.secrets],
+		["bucket", manifest.buckets ?? []],
+		["auditLog", manifest.auditLogs ?? []],
+		["mailer", manifest.mailers ?? []],
+		["cache", manifest.caches ?? []],
+		["rateLimit", manifest.rateLimits ?? []],
+		["lock", manifest.locks ?? []],
 	] as const) {
 		for (const item of list) {
 			if (item.module) {
@@ -234,6 +263,11 @@ const IMPURE_DOMAIN_PACKAGES = new Set([
 	"telos/clock",
 	"telos/request",
 	"telos/jobs",
+	"telos/events",
+	"telos/bucket",
+	"telos/cache",
+	"telos/coordination",
+	"telos/email",
 ]);
 
 function isImpurePackage(specifier: string): boolean {
@@ -273,7 +307,18 @@ export function checkPureDomain(
 	root: string,
 	manifest: Pick<
 		ApplicationManifest,
-		"modules" | "databases" | "repositories" | "readers" | "ports" | "secrets"
+		| "modules"
+		| "databases"
+		| "repositories"
+		| "readers"
+		| "ports"
+		| "secrets"
+		| "buckets"
+		| "caches"
+		| "rateLimits"
+		| "locks"
+		| "auditLogs"
+		| "mailers"
 	>,
 	diagnostics: Diagnostics,
 ): void {
@@ -288,6 +333,12 @@ export function checkPureDomain(
 		manifest.readers,
 		manifest.ports,
 		manifest.secrets,
+		manifest.buckets ?? [],
+		manifest.caches ?? [],
+		manifest.rateLimits ?? [],
+		manifest.locks ?? [],
+		manifest.auditLogs ?? [],
+		manifest.mailers ?? [],
 	]) {
 		for (const item of list) impureFiles.add(resolve(root, item.file));
 	}
@@ -330,7 +381,7 @@ export function checkPureDomain(
 						"TELOS_PURE_DOMAIN",
 						`Pure domain file "${posixRel(root, file)}" in module "${mod.name}" cannot import infrastructure file "${posixRel(root, target)}".`,
 						specNode,
-						"Move shared domain types into domain/ instead of importing from databases, repositories, readers, ports, or secrets.",
+						"Move shared domain types into domain/ instead of importing from resource declarations.",
 					);
 				}
 			}
@@ -451,11 +502,12 @@ export function checkContractBoundaries(
 		if (!call || !call.arguments[0]) continue;
 		let entries: Map<string, ts.Expression> | undefined;
 		try {
-			entries = staticObjectEntries(
-				checker,
-				call.arguments[0],
-				`API ${api.address} options`,
-			);
+			if (call.arguments.length === 2)
+				entries = staticObjectEntries(
+					checker,
+					call.arguments[0],
+					`API ${api.address} options`,
+				);
 		} catch {
 			entries = undefined;
 		}
@@ -468,9 +520,11 @@ export function checkContractBoundaries(
 		if (outputExpr) {
 			const std = standardTypesOf(checker.getTypeAtLocation(outputExpr));
 			if (std?.output) inspectType(api.address, std.output);
-		} else if (call.arguments[1]) {
+		} else {
+			const handler = call.arguments.at(-1);
+			if (!handler) continue;
 			const sig = checker.getSignaturesOfType(
-				checker.getTypeAtLocation(call.arguments[1]),
+				checker.getTypeAtLocation(handler),
 				ts.SignatureKind.Call,
 			)[0];
 			if (sig) {

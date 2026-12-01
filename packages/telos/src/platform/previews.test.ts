@@ -270,12 +270,12 @@ describe("previewRepairProblem", () => {
 });
 
 describe("removePreviewAdvice", () => {
-	it("names the console for a hosted preview, the CLI for one on this machine, and neither when unknown", () => {
+	it("names the console for a hosted preview, the deployment API for a CLI-created preview, and neither when unknown", () => {
 		expect(removePreviewAdvice("pr-7", "console")).toBe(
 			"remove preview pr-7 on its page in Telos Console (Remove preview)",
 		);
 		expect(removePreviewAdvice("pr-7", "cli")).toBe(
-			"remove preview pr-7 with telos destroy --env pr-7 --yes",
+			"remove preview pr-7 through the programmatic deployment API",
 		);
 		expect(removePreviewAdvice("pr-7")).toBe("remove preview pr-7");
 		const target = {

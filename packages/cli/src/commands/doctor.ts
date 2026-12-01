@@ -4,11 +4,13 @@ import type { Command } from "../index.ts";
 
 export const doctor: Command = {
 	name: "doctor",
-	summary:
-		"Check everything a deploy needs: app, workspace, and with --env the environment's tooling, secrets, and databases",
-	async run({ root, args }) {
+	summary: "Check local app, tooling, secrets, and databases",
+	async run({ root, args, generated }) {
 		const { flags } = parseArgs(args);
-		const report = await run(root, flags.stage);
+		if (flags.stage && flags.stage !== "local") {
+			throw new Error("Check hosted deployment readiness in Telos Console.");
+		}
+		const report = await run(root, "local", generated);
 		console.log(renderDoctor(report));
 		console.log(report.ok ? "ready" : "not ready");
 		if (!report.ok) process.exitCode = 1;

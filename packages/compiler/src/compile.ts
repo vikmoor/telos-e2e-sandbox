@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
-import { compileComposition } from "./composition.ts";
+import { compileComposition, discoveryCandidates } from "./composition.ts";
+import { directDeclarations } from "./declaration-discovery.ts";
 import { Diagnostics } from "./diagnostics.ts";
 import { discoverFiles } from "./discover.ts";
 import type { ApplicationManifest } from "./model.ts";
@@ -61,25 +62,55 @@ export function pathAliases(
 	});
 }
 
+/** Resolve registered module directories before constructing the typed client and design programs. */
+export function initialApplicationProgram(
+	root: string,
+	app: string,
+	options: ts.CompilerOptions,
+	cache: SourceCache = new Map(),
+) {
+	const initial = createApplicationProgram(root, [app], options, {}, cache);
+	const candidates = discoveryCandidates(initial, root, app);
+	if (!candidates.size)
+		return { program: initial, roots: [app], designRoots: [app] };
+	const program = createApplicationProgram(
+		root,
+		[app, ...candidates.keys()],
+		options,
+		{},
+		cache,
+	);
+	const roots = [app];
+	const designRoots = [app];
+	for (const [file, kinds] of candidates) {
+		const source = program.getSourceFile(file);
+		if (!source) continue;
+		const found = [...directDeclarations(program, source)].filter(
+			(declaration) => kinds.has(declaration.factory),
+		);
+		if (found.length) roots.push(file);
+		if (found.some(({ factory }) => factory === "api" || factory === "port"))
+			designRoots.push(file);
+	}
+	return { program, roots, designRoots };
+}
+
 /** Compile explicit application composition without evaluating application modules. */
 export function compileApplication(root: string): ApplicationManifest {
 	root = resolve(root);
 	const files = discoverFiles(root);
 	const options = loadCompilerOptions(root);
-	const roots = [files.app];
+
 	const diagnostics = new Diagnostics(root);
 	const sourceCache: SourceCache = new Map();
-	const initial = createApplicationProgram(
+	const { program: initial, roots } = initialApplicationProgram(
 		root,
-		roots,
+		files.app,
 		options,
-		{},
 		sourceCache,
 	);
 	diagnostics.typescript(initial.getOptionsDiagnostics());
 	diagnostics.typescript(initial.getGlobalDiagnostics());
-	for (const source of applicationSources(initial))
-		diagnostics.typescript(initial.getSyntacticDiagnostics(source));
 	diagnostics.throwIfAny();
 	// Resolve membership before extracting types, then supply typed clients in memory.
 	const bootstrapDiagnostics = new Diagnostics(root);
@@ -101,6 +132,9 @@ export function compileApplication(root: string): ApplicationManifest {
 		generatedModules(root, bootstrap),
 		sourceCache,
 	);
+	for (const source of applicationSources(program))
+		diagnostics.typescript(program.getSyntacticDiagnostics(source));
+	diagnostics.throwIfAny();
 	const manifest = diagnostics.capture(
 		"TELOS_COMPOSITION",
 		program.getSourceFile(files.app),

@@ -70,7 +70,7 @@ type PreviewFields = {
 	readonly deployedAt?: string;
 	/** When it may be reaped: its lifetime after the last deploy, or after it was created until one succeeds. */
 	readonly expiresAt: string;
-	/** Set by `telos preview reap` when destroying the expired preview failed, so the failure is visible on the host. */
+	/** Set when cleanup of the expired preview failed, so the failure is visible on the host. */
 	readonly cleanup?: PreviewCleanup;
 	/**
 	 * What the preview does for each resource its base binds: own an
@@ -89,7 +89,7 @@ type PreviewFields = {
 	readonly source?: SourceIdentity;
 };
 
-/** A failed removal of an expired preview, as `telos preview reap` records it. */
+/** A failed removal of an expired preview. */
 export type PreviewCleanup = {
 	readonly attempts: number;
 	readonly failedAt: string;
@@ -131,6 +131,7 @@ function isResourceUse(value: unknown): value is PreviewResourceUse {
 	const use = value as Partial<Record<string, unknown>>;
 	if (typeof use.kind !== "string" || !isResourceKind(use.kind)) return false;
 	if (typeof use.name !== "string") return false;
+	if (use.kind !== "database") return use.use === "own" && use.data === "fresh";
 	if (use.use === "own") return use.data === "fork" || use.data === "fresh";
 	if (use.use !== "share") return false;
 	const instance = use.instance as Partial<Record<string, unknown>> | undefined;
@@ -236,7 +237,7 @@ export function removePreviewAdvice(
 		case "console":
 			return `remove preview ${name} on its page in Telos Console (Remove preview)`;
 		case "cli":
-			return `remove preview ${name} with telos destroy --env ${name} --yes`;
+			return `remove preview ${name} through the programmatic deployment API`;
 		default:
 			return `remove preview ${name}`;
 	}

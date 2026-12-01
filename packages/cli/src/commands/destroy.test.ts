@@ -20,7 +20,7 @@ vi.mock("@telos/control-plane", () => ({
 	stageTarget: async () => pr1,
 }));
 vi.mock("../console-runner.ts", () => ({
-	requireLocalOrConsole: async () => undefined,
+	requireLocalOrConsole: () => undefined,
 	runnerSnapshot: () => ({ runId: "run-1" }),
 	runnerTarget: () => pr1,
 }));

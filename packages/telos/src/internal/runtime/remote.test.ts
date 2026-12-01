@@ -1,6 +1,12 @@
 import { afterEach, expect, it } from "vitest";
 import { BusinessError } from "../../api/error.ts";
-import { type ApiContract, ApiError, api, fail, ok } from "../../api/index.ts";
+import {
+	type ApiContract,
+	ApiError,
+	fail,
+	ok,
+	query,
+} from "../../api/index.ts";
 import { control } from "./control.ts";
 import {
 	createModuleClient,
@@ -11,8 +17,8 @@ import {
 	setRemoteTransport,
 } from "./index.ts";
 
-const get = api(
-	{ mode: "query", errors: { missing: 404 } },
+const get = query(
+	{ errors: { missing: 404 } },
 	async (input: { id: string }) =>
 		input.id === "none"
 			? fail("missing", "No such item")
@@ -61,7 +67,15 @@ it("runs an endpoint in another runtime through the transport, with the same res
 	const client = createModuleClient<typeof get>(contract);
 	expect(await client({ id: "a" })).toEqual({ id: "a" });
 	expect(calls).toEqual([
-		["items", { action: "invoke", operation: "items.get", input: { id: "a" } }],
+		[
+			"items",
+			{
+				traceparent: expect.stringMatching(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/),
+				action: "invoke",
+				operation: "items.get",
+				input: { id: "a" },
+			},
+		],
 	]);
 	// A declared failure comes back as the business error a local call throws.
 	const error = await client({ id: "none" }).catch((caught: unknown) => caught);
@@ -96,4 +110,55 @@ it("reports an undeclared remote failure as an ApiError, and a runtime it cannot
 	expect(error).toBeInstanceOf(ApiError);
 	expect(error).not.toBeInstanceOf(BusinessError);
 	expect(error).toMatchObject({ code: "internal", status: 500 });
+});
+
+it("enforces operation quotas once on the receiving runtime and carries retry metadata back to HTTP", async () => {
+	const { rateLimit, coordinationResourceKey } = await import(
+		"../../coordination/index.ts"
+	);
+	const { bindResource, resetResources } = await import("./index.ts");
+	const { createExposedApiSurface } = await import("../http/index.ts");
+	const limiter = rateLimit("Reads", { limit: 1, windowMs: 5000 });
+	const limited = {
+		...contract,
+		rateLimit: { limiter: limiter.name, scope: "app" as const },
+	};
+	let consumed = 0;
+	bindResource(coordinationResourceKey("rateLimit", limiter.name), {
+		rateLimit: () => ({
+			consume: async () => ({
+				allowed: ++consumed === 1,
+				remaining: 0,
+				retryAfterMs: 1234,
+			}),
+		}),
+	});
+	const endpoint = query(
+		{ rateLimit: { limiter } },
+		async (input: { id: string }) => ({ id: input.id }),
+	);
+	registerRemoteEndpoint(limited.address, "items", limited);
+	setRemoteTransport(async (_runtime, request) => {
+		resetEndpoints();
+		registerEndpointLoader(limited.address, async () => endpoint, limited);
+		try {
+			return await control(request);
+		} finally {
+			resetEndpoints();
+			registerRemoteEndpoint(limited.address, "items", limited);
+		}
+	});
+	try {
+		const client = createModuleClient<typeof endpoint>(limited);
+		expect(await client({ id: "a" })).toEqual({ id: "a" });
+		const http = createExposedApiSurface([
+			{ ...limited, expose: true, method: "GET", path: "/items/:id" },
+		]);
+		const rejected = await http.request("/items/a");
+		expect(rejected.status).toBe(429);
+		expect(rejected.headers.get("Retry-After")).toBe("2");
+		expect(consumed).toBe(2);
+	} finally {
+		resetResources();
+	}
 });

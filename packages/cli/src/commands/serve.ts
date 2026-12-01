@@ -13,12 +13,11 @@ import type { Command } from "../index.ts";
 
 export const serve: Command = {
 	name: "serve",
-	summary:
-		"Run a deployed environment in the foreground, when it runs on this machine: --env <name>",
+	summary: "Run the local deployment in the foreground: --env local",
 	async run({ root, args }) {
 		const { flags } = parseArgs(args);
 		const stage = flags.stage;
-		if (!stage) throw new Error("Usage: telos serve --env <name>");
+		if (stage !== "local") throw new Error("Usage: telos serve --env local");
 		const plan = readPlan(root, stage);
 		if (!plan)
 			throw new Error(

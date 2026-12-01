@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { type ApiContract, api } from "../api/index.ts";
+import { type ApiContract, command } from "../api/index.ts";
 import {
 	bindResource,
 	logger,
@@ -71,8 +71,8 @@ beforeEach(async () => {
 	registerEndpointLoader(
 		contract.address,
 		async () =>
-			api(
-				{ mode: "command", background: { mode: "required" } },
+			command(
+				{ background: { mode: "required" } },
 				async (input: { order: number }) => {
 					announced.push(input.order);
 				},

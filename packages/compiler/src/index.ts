@@ -4,10 +4,9 @@ export {
 	buildCatalog,
 	type CatalogDatabase,
 	type CatalogEndpoint,
+	type CatalogMailer,
 	type CatalogModule,
 	type CatalogRoute,
-	catalogPath,
-	writeCatalog,
 } from "./catalog.ts";
 export {
 	compileApplication,
@@ -17,10 +16,10 @@ export {
 export {
 	type CompatibilityWarning,
 	type CompileDesignOptions,
+	compareCompatibility,
 	compileDesign,
 	type DeclarationState,
 	type DesignCompileResult,
-	diffDesignAgainstCatalog,
 	discoverBehaviorTests,
 	type EndpointWorkItem,
 	type ImplementationState,
@@ -59,6 +58,7 @@ export type {
 	ApiManifest,
 	ApplicationManifest,
 	DatabaseManifest,
+	MailerManifest,
 	ModuleManifest,
 	PortManifest,
 	WebAppManifest,
@@ -82,6 +82,7 @@ export {
 	type SandboxSnapshot,
 	type SandboxStateEntry,
 } from "./sandbox-view.ts";
+export { planOperationScaffold } from "./scaffold.ts";
 export {
 	loadStoryboardReport,
 	type RenderStoryboardHtmlOptions,

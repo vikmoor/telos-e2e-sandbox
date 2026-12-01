@@ -61,7 +61,10 @@ export type RepositoryOptions<
 	/** Postgres constraint name to failure kind. */
 	readonly constraints?: C;
 	/** Hand-written queries in Drizzle, mapped through the helpers. */
-	readonly methods?: (q: QueryHelpers<T, E, ConstraintKinds<C>>) => M;
+	readonly methods?: (
+		q: QueryHelpers<T, E, ConstraintKinds<C>> &
+			RepositoryVerbs<T, E, ConstraintKinds<C>, Id>,
+	) => M;
 };
 
 export type RepositoryVerbs<
@@ -91,7 +94,9 @@ export type Repository<
 		readonly name: string;
 		readonly table: T;
 		/** An in-memory implementation of the same interface for unit tests. */
-		fake(options: FakeOptions<T, E, M>): RepositoryVerbs<T, E, K, Id> & M;
+		fake(
+			options: FakeOptions<T, E, M, K, Id>,
+		): RepositoryVerbs<T, E, K, Id> & M;
 	};
 
 function normalizeConstraints(
@@ -196,7 +201,7 @@ export function repository<
 			return deleted.length > 0;
 		},
 	};
-	const methods = options.methods?.(helpers) ?? ({} as M);
+	const methods = options.methods?.({ ...helpers, ...verbs }) ?? ({} as M);
 	const instrumented = Object.fromEntries(
 		Object.entries({ ...verbs, ...methods }).map(([method, implementation]) => {
 			declareCoverage("repository", `${name}.${method}`);
@@ -239,7 +244,7 @@ export function repository<
 		name,
 		table,
 		...instrumented,
-		fake: (fakeOptions: FakeOptions<T, E, M>) =>
+		fake: (fakeOptions: FakeOptions<T, E, M, K, Id>) =>
 			createFakeRepository<T, E, K, M, Id>(
 				{ idKey, fromRow, constraints },
 				fakeOptions,

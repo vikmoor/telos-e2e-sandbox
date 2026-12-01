@@ -979,7 +979,7 @@ function extractObservedFlows(
 		if (api.unimplemented) continue;
 		const fullFile = resolve(root, api.file);
 		const apiCall = findExportedCall(program, fullFile, api.exportName, "api");
-		const handlerNode = apiCall?.arguments[1];
+		const handlerNode = apiCall?.arguments.at(-1);
 		if (!apiCall || !handlerNode) continue;
 
 		// Capture handler-level JSDoc fallback (e.g. JSDoc on `export const handlePlaceOrder = ...`).
@@ -1110,10 +1110,16 @@ export function buildModel(
 	const compilerOptions = loadCompilerOptions(root);
 	const behaviorFiles = discoverBehaviorTests(root);
 	const domainFiles = discoverDomainFiles(root);
-	const designRoots = [files.app, ...behaviorFiles, ...domainFiles];
+	const endpointRoots = manifest.apis.map((api) => resolve(root, api.file));
+	const designRoots = [
+		files.app,
+		...endpointRoots,
+		...behaviorFiles,
+		...domainFiles,
+	];
 	const { projected } = projectDesignSources(
 		root,
-		[files.app, ...behaviorFiles],
+		[files.app, ...endpointRoots, ...behaviorFiles],
 		compilerOptions,
 		false,
 	);
@@ -1181,14 +1187,15 @@ export function buildModel(
 
 		if (apiCall?.arguments[0]) {
 			const optionsNode = apiCall.arguments[0];
-			const handlerNode = apiCall.arguments[1];
+			const handlerNode = apiCall.arguments.at(-1);
 			let optionEntries: Map<string, ts.Expression> | undefined;
 			try {
-				optionEntries = staticObjectEntries(
-					checker,
-					optionsNode,
-					`API ${api.address} options`,
-				);
+				if (apiCall.arguments.length === 2)
+					optionEntries = staticObjectEntries(
+						checker,
+						optionsNode,
+						`API ${api.address} options`,
+					);
 			} catch {
 				optionEntries = undefined;
 			}

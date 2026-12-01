@@ -68,7 +68,7 @@ describe("Milestone 4: declarative idempotency, catalog guard, and full two-agen
 	afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 	it("runs a full Domain Agent -> Implementation Agent feature lifecycle (idempotent refundOrder) end-to-end", () => {
-		// Initialize baseline git commit for `telos model --diff HEAD`.
+		// Initialize baseline git commit for `telos diff --against HEAD --domain`.
 		execFileSync("git", ["init", "--quiet"], { cwd: workspace });
 		execFileSync("git", ["config", "user.email", "test@example.com"], {
 			cwd: workspace,
@@ -145,13 +145,12 @@ it("allows refunding placed orders only", () => {
 		);
 		writeFileSync(
 			refundApiPath,
-			`import { api, type, unimplemented } from "telos/api";
+			`import { command, type, unimplemented } from "telos/api";
 import type { Order } from "~shop/domain/order.ts";
 
 /** Refund a placed order once and emit orderRefunded atomically. */
-export const refundOrder = api(
+export const refundOrder = command(
 	{
-		mode: "command",
 		input: type<{ refundId: string; orderId: string; reason: string }>(),
 		output: type<Order>(),
 		idempotency: { key: "refundId" },
@@ -163,16 +162,13 @@ export const refundOrder = api(
 		);
 
 		// Register refundOrder and enable pureDomain on shop.
-		const shopModPath = join(workspace, "shop/shop.module.ts");
+		const shopModPath = join(workspace, "shop/module.ts");
 		writeFileSync(
 			shopModPath,
-			readFileSync(shopModPath, "utf8")
-				.replace(
-					'import { restock } from "./features/restock/restock.api.ts";',
-					'import { refundOrder } from "./features/refundOrder/refundOrder.api.ts";\nimport { restock } from "./features/restock/restock.api.ts";',
-				)
-				.replace('name: "shop",', 'name: "shop",\n\tpureDomain: true,')
-				.replace("\t\trestock,", "\t\trefundOrder,\n\t\trestock,"),
+			readFileSync(shopModPath, "utf8").replace(
+				'name: "shop"',
+				'name: "shop",\n\tpureDomain: true,',
+			),
 		);
 
 		// 4. Write behavioral acceptance test using recordingPort<Notifier>().
@@ -183,14 +179,14 @@ export const refundOrder = api(
 		writeFileSync(
 			behaviorTestPath,
 			`import { failureOf } from "telos/api";
-import { recordingPort, useTestApp } from "telos/testing";
+import { provide, recordingPort, useTestApp } from "telos/testing";
 import { expect, it } from "vitest";
-import type { Notifier } from "~shop/ports/notifications/notifications.port.ts";
+import { notifications, type Notifier } from "~shop/ports/notifications/notifications.port.ts";
 import { product } from "~shop/testing/support.ts";
 import { shop } from "~telos/clients";
 
 const notifier = recordingPort<Notifier>();
-const app = useTestApp({ ports: { Notifications: notifier.port } });
+const app = useTestApp({ overrides: [provide(notifications, notifier.port)] });
 
 it("refunds a placed order idempotently and announces orderRefunded", async () => {
 	notifier.clear();
@@ -257,7 +253,7 @@ it("refunds a placed order idempotently and announces orderRefunded", async () =
 		// Semantic diff surfaces domain & idempotent endpoint changes in the work queue!
 		const diffJson = execFileSync(
 			"bun",
-			[cliEntry, "model", "--diff", "HEAD", "--json"],
+			[cliEntry, "diff", "--against", "HEAD", "--domain", "--json"],
 			{ cwd: workspace, encoding: "utf8" },
 		);
 		const diff = JSON.parse(diffJson) as {
@@ -335,19 +331,16 @@ it("refunds a placed order idempotently and announces orderRefunded", async () =
 		// 2. Implement refundOrder using currentIdempotency() and expose over HTTP!
 		writeFileSync(
 			refundApiPath,
-			`import { api, currentIdempotency, fail, ok, type } from "telos/api";
+			`import { command, currentIdempotency, fail, ok, type } from "telos/api";
 import { orderRepository } from "~shop/database/repositories/orders.repository.ts";
-import { db } from "~shop/database/shop.database.ts";
+import { db } from "~shop/database/db.ts";
 import type { Order } from "~shop/domain/order.ts";
 import { shop } from "~telos/clients";
 
 /** Refund a placed order once and emit orderRefunded atomically. */
-export const refundOrder = api(
+export const refundOrder = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "POST",
-		path: "/orders/:orderId/refund",
+		http: { method: "POST", path: "/orders/:orderId/refund" },
 		input: type<{ refundId: string; orderId: string; reason: string }>(),
 		output: type<Order>(),
 		idempotency: { key: "refundId" },
@@ -394,11 +387,23 @@ export const refundOrder = api(
 		});
 		expect(checkFull).toContain("shop: ok");
 
-		const behaviorOutput = execFileSync(
+		writeFileSync(
+			join(workspace, "vitest.config.mjs"),
+			'export default { test: { reporters: ["json"], outputFile: "vitest-result.json" } };',
+		);
+		execFileSync(
 			"bun",
 			[cliEntry, "test", "shop/testing/refund.behavior.test.ts"],
 			{ cwd: workspace, encoding: "utf8" },
 		);
-		expect(behaviorOutput).toContain("refund.behavior.test.ts");
+		const report = JSON.parse(
+			readFileSync(join(workspace, "vitest-result.json"), "utf8"),
+		) as { testResults: { name: string; status: string }[] };
+		expect(report.testResults).toEqual([
+			expect.objectContaining({
+				name: join(workspace, "shop/testing/refund.behavior.test.ts"),
+				status: "passed",
+			}),
+		]);
 	}, 90_000);
 });

@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import {
 	compileDesign,
 	generate,
+	generatedDirectory,
 	loadStoryboardReport,
 	pathAliases,
 	renderStoryboardHtml,
@@ -89,13 +90,18 @@ export const test: Command = {
 			)
 			.map((name) => join(root, name))
 			.find((path) => existsSync(path));
-		const alias = pathAliases(root).map(({ prefix, directory }) => ({
-			find: new RegExp(`^${escapeRegExp(prefix)}`),
-			replacement:
-				designDirectory && prefix === "~telos/"
-					? `${join(designDirectory, "~telos")}/`
-					: `${directory}/`,
-		}));
+		const alias = [
+			{
+				find: /^~telos\//u,
+				replacement: `${join(designDirectory ?? generatedDirectory(root), "~telos")}/`,
+			},
+			...pathAliases(root)
+				.filter(({ prefix }) => prefix !== "~telos/")
+				.map(({ prefix, directory }) => ({
+					find: new RegExp(`^${escapeRegExp(prefix)}`),
+					replacement: `${directory}/`,
+				})),
+		];
 		const vitest = await startVitest(
 			"test",
 			argsWithoutOut.filter((arg) => !arg.startsWith("--")),

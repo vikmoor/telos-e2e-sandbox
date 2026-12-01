@@ -31,12 +31,37 @@ export function planDeployment(
 			`The build (catalog ${build.catalogFingerprint.slice(0, 12)}) does not match the current catalog (${catalog.fingerprint.slice(0, 12)}). Run \`telos build\` again.`,
 		);
 	}
-	const runtimes = build.runtimes.map((runtime) => ({
-		...runtime,
-		routes: catalog.routes.filter((route) =>
-			runtime.modules.includes(route.address.split(".")[0] ?? ""),
-		),
-	}));
+	const hasEvents = catalog.databases?.some((database) => database.events);
+	const modules = catalog.modules ?? [];
+	const registeredSchedules = modules.flatMap(
+		(module) => module.schedules ?? [],
+	);
+	const runtimes = build.runtimes.map((runtime, index) => {
+		const ownedModules = modules.filter((module) =>
+			runtime.modules.includes(module.name),
+		);
+		const subscriptions = ownedModules.flatMap(
+			(module) => module.subscriptions?.map(({ name }) => name) ?? [],
+		);
+		const schedules = registeredSchedules
+			.filter(({ operation }) =>
+				runtime.modules.includes(operation.split(".")[0] ?? ""),
+			)
+			.map(({ id }) => id);
+		const mailers = ownedModules.flatMap((module) => module.mailers ?? []);
+		return {
+			...runtime,
+			...(hasEvents && (index === 0 || subscriptions.length)
+				? { eventWorker: true as const }
+				: {}),
+			...(subscriptions.length ? { subscriptions } : {}),
+			...(schedules.length ? { schedules } : {}),
+			...(mailers.length ? { mailers } : {}),
+			routes: catalog.routes.filter((route) =>
+				runtime.modules.includes(route.address.split(".")[0] ?? ""),
+			),
+		};
+	});
 	const primary = runtimes[0];
 	if (!primary) throw new Error("The build has no runtimes.");
 	return {
@@ -45,7 +70,10 @@ export function planDeployment(
 		stage,
 		catalogFingerprint: catalog.fingerprint,
 		runtimes,
+		...(build.files ? { files: build.files } : {}),
 		databases: build.databases,
+		...(build.buckets ? { buckets: build.buckets } : {}),
+		...(build.caches ? { caches: build.caches } : {}),
 		secrets: catalog.secrets,
 		webApps: build.webApps.map((app) => ({ ...app, runtime: primary.name })),
 	};
@@ -103,6 +131,12 @@ export function stageShape(
 			name: runtime.name,
 		})),
 		databases: catalog.databases.map((database) => ({ name: database.name })),
+		...(catalog.buckets
+			? { buckets: catalog.buckets.map((name) => ({ name })) }
+			: {}),
+		...(catalog.caches
+			? { caches: catalog.caches.map((name) => ({ name })) }
+			: {}),
 		webApps: catalog.webApps.map((app) => ({ name: app.name })),
 		secrets: catalog.secrets,
 	};

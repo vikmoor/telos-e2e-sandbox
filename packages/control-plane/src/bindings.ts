@@ -12,6 +12,7 @@ import {
 	provisionFailedAfterReady,
 	type ResourceBindings,
 	type ResourceInstanceRef,
+	type ResourceKind,
 	type ResourceRecord,
 	type ResourceState,
 	stateOf,
@@ -68,7 +69,7 @@ export type BindingResolution = Named &
 				/** The preview's own instance, to be made. */
 				readonly instance: ResourceInstanceRef;
 				/** The base's ready instance it copies, or takes its provider from. */
-				readonly from: ReadyRecord;
+				readonly from: ResourceRecord;
 				readonly data: PreviewData;
 		  }
 		| {
@@ -83,7 +84,7 @@ export type BindingResolution = Named &
 				/** The preview's own instance, in flight. */
 				readonly instance: ResourceInstanceRef;
 				/** The base's ready instance it copies, or takes its provider from. */
-				readonly from: ReadyRecord;
+				readonly from: ResourceRecord;
 				readonly data: PreviewData;
 				/** The claim of the deploy that stopped, which the next one takes over. */
 				readonly claim: OperationClaim;
@@ -167,29 +168,33 @@ export function resolveBindings(options: {
 	readonly target: Target;
 	readonly bindings?: ResourceBindings | undefined;
 	readonly declared: readonly string[];
+	readonly kind?: ResourceKind;
 	readonly instances: readonly ResourceRecord[];
 	/** For a preview: its recorded decisions. */
 	readonly uses?: readonly PreviewResourceUse[];
 	/** For a preview: what its base's settings say for a resource it has not decided. */
 	readonly rule?: (resource: string) => PreviewDatabaseRule;
 }): ResolvedBindings {
-	const { target, bindings, declared, instances } = options;
-	const conflicts = databaseBindingProblems(declared, bindings);
+	const { target, bindings, declared, instances, kind = "database" } = options;
+	const conflicts =
+		kind === "database" ? databaseBindingProblems(declared, bindings) : [];
 	/** Why the names answered by `resource` conflict, or undefined when only one is. */
 	const conflictOf = (resource: string) =>
-		databaseBindingProblems(
-			declared.filter(
-				(name) => boundResource(bindings, "database", name) === resource,
-			),
-			bindings,
-		)[0];
+		kind === "database"
+			? databaseBindingProblems(
+					declared.filter(
+						(name) => boundResource(bindings, kind, name) === resource,
+					),
+					bindings,
+				)[0]
+			: undefined;
 	const filed = (ref: ResourceInstanceRef) =>
 		instances.find((instance) => filedAt(instance, ref));
 	const uses: PreviewResourceUse[] = [...(options.uses ?? [])];
 	const useOf = (resource: string) =>
-		uses.find((use) => use.kind === "database" && use.name === resource);
+		uses.find((use) => use.kind === kind && use.name === resource);
 	const refOf = (resource: string, owner: Target): ResourceInstanceRef => ({
-		kind: "database",
+		kind,
 		name: resource,
 		owner,
 	});
@@ -223,14 +228,14 @@ export function resolveBindings(options: {
 	};
 
 	const resolveOne = (name: string): BindingResolution => {
-		const resource = boundResource(bindings, "database", name);
+		const resource = boundResource(bindings, kind, name);
 		const named = { declared: name, resource };
 		const problem = conflictOf(resource);
 		if (problem) return { ...named, status: "conflict", problem };
 		if (target.kind === "environment")
 			return at(named, refOf(resource, target), "bound");
 		const base: EnvironmentInstanceRef = {
-			kind: "database",
+			kind,
 			name: resource,
 			owner: { kind: "environment", name: target.environment },
 		};
@@ -238,18 +243,19 @@ export function resolveBindings(options: {
 		const baseProblem = baseRecord && ownerProblem(baseRecord, base.owner);
 		let use = useOf(resource);
 		if (!use && baseRecord && !baseProblem) {
-			const rule = options.rule?.(resource) ?? "fork";
+			const rule =
+				kind === "database" ? (options.rule?.(resource) ?? "fork") : "fresh";
 			// A database Telos did not create cannot be forked or made afresh, so a preview always shares it.
 			use =
 				rule === "share" || baseRecord.source !== "telos"
-					? { kind: "database", name: resource, use: "share", instance: base }
+					? { kind, name: resource, use: "share", instance: base }
 					: {
-							kind: "database",
+							kind,
 							name: resource,
 							use: "own",
 							// What its instance starts as, on the base's provider: a copy only where that provider forks.
 							data:
-								rule === "fork" && forksOn(baseRecord.provider, "database")
+								rule === "fork" && forksOn(baseRecord.provider, kind)
 									? "fork"
 									: "fresh",
 						};
@@ -269,7 +275,21 @@ export function resolveBindings(options: {
 				? mine.claim
 				: undefined;
 		if (mine && !retrying && !resuming) return at(named, own, "bound");
-		// The preview has no instance of its own yet (or its provision failed): its base's is what it copies.
+		const data: PreviewData =
+			use?.use === "own" ? use.data : kind === "database" ? "fork" : "fresh";
+		// A fresh preview instance can be retried in its recorded placement even when the base's resource has changed.
+		if (kind !== "database" && mine && (retrying || resuming))
+			return resuming
+				? {
+						...named,
+						status: "to-resume",
+						instance: own,
+						from: mine,
+						data,
+						claim: resuming,
+					}
+				: { ...named, status: "to-create", instance: own, from: mine, data };
+		// A new preview instance needs its base's resource to determine a placement.
 		if (!baseRecord) return { ...named, status: "missing", instance: base };
 		if (baseProblem)
 			return {
@@ -283,7 +303,6 @@ export function resolveBindings(options: {
 			// A failed or interrupted provision of its own is shown as its own, when the base cannot be copied anyway.
 			return (retrying || resuming) && mine ? at(named, own, "bound") : blocked;
 		}
-		const data: PreviewData = use?.use === "own" ? use.data : "fork";
 		if (resuming)
 			return {
 				...named,
@@ -333,10 +352,11 @@ export function resolutionProblem(
 	resolution: BindingResolution,
 	stage: string,
 ): string | undefined {
+	const kind = "instance" in resolution ? resolution.instance.kind : "database";
 	const named =
 		resolution.declared === resolution.resource
-			? `database ${resolution.declared}`
-			: `database ${resolution.declared} (bound to ${resolution.resource})`;
+			? `${kind} ${resolution.declared}`
+			: `${kind} ${resolution.declared} (bound to ${resolution.resource})`;
 	switch (resolution.status) {
 		case "bound":
 		case "shared":
@@ -347,7 +367,7 @@ export function resolutionProblem(
 			return resolution.problem;
 		case "missing": {
 			const where = targetStage(resolution.instance.owner);
-			return `${named}: no such resource in ${where}. Create it: telos resource create database ${resolution.resource} --env ${where} --on <provider>`;
+			return `${named}: no such resource in ${where}. Create it in Telos Console.`;
 		}
 		case "not-ready":
 			return resolution.state.status === "failed"

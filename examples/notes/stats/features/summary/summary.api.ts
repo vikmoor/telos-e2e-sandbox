@@ -1,9 +1,9 @@
-import { api } from "telos/api";
+import { query } from "telos/api";
 import { notes } from "~telos/clients";
 
 /** Calls the notes module through its generated client. */
-export const summary = api(
-	{ mode: "query", expose: true, method: "GET", path: "/stats" },
+export const summary = query(
+	{ http: { method: "GET", path: "/stats" } },
 	async (): Promise<{
 		readonly count: number;
 		readonly latestTitle: string | null;

@@ -14,19 +14,13 @@ const items = pgTable("items", {
 const schema = { items };
 const db = database("Q", { migrations: "./migrations", schema });
 
-const labelOf = reader(
-	"LabelOf",
-	{ database: db },
-	(r) => async (id: number) =>
-		r.one(r.db.select().from(items).where(eq(items.id, id)), (row) =>
-			row.label.toUpperCase(),
-		),
+const labelOf = reader("LabelOf", db, async (r, id: number) =>
+	r.one(r.db.select().from(items).where(eq(items.id, id)), (row) =>
+		row.label.toUpperCase(),
+	),
 );
-const allLabels = reader(
-	"AllLabels",
-	{ database: db },
-	(r) => async () =>
-		r.rows(r.db.select().from(items).orderBy(items.id), (row) => row.label),
+const allLabels = reader("AllLabels", db, async (r) =>
+	r.rows(r.db.select().from(items).orderBy(items.id), (row) => row.label),
 );
 
 let client: PGlite;
@@ -67,12 +61,12 @@ describe("reader", () => {
 	});
 
 	it("exposes only the read-only face of the handle", () => {
-		reader("NoWrites", { database: db }, (r) => {
+		reader("NoWrites", db, async (r) => {
 			// @ts-expect-error insert is not part of the read-only view
 			void r.db.insert;
 			// @ts-expect-error execute is not part of the read-only view either
 			void r.db.execute;
-			return async () => r.db.$count(items);
+			return r.db.$count(items);
 		});
 	});
 

@@ -92,6 +92,65 @@ describe("planDeployment", () => {
 		]);
 	});
 
+	it("schedules event work on the primary and subscription runtimes", () => {
+		const runtime = (name: string, modules: string[]) => ({
+			name,
+			modules,
+			entry: `runtimes/${name}/index.js`,
+			sha256: "abc",
+		});
+		const plan = planDeployment(
+			{
+				...catalog,
+				databases: catalog.databases.map((database) => ({
+					...database,
+					events: true,
+				})),
+				modules: catalog.modules.map((module) =>
+					module.name === "shop"
+						? {
+								...module,
+								schedules: [
+									{
+										id: "shop.daily",
+										operation: "reports.run",
+										everyMs: 60_000,
+									},
+								],
+							}
+						: module.name === "reports"
+							? {
+									...module,
+									subscriptions: [
+										{ name: "Audit", topic: "Ordered", maxAttempts: 5 },
+									],
+									mailers: ["Notifications"],
+								}
+							: module,
+				),
+			},
+			{
+				...build,
+				runtimes: [
+					runtime("shop", ["shop"]),
+					runtime("reports", ["reports"]),
+					runtime("admin", ["admin"]),
+				],
+			},
+			"prod",
+		);
+		expect(
+			plan.runtimes
+				.filter((runtime) => runtime.eventWorker)
+				.map(({ name }) => name),
+		).toEqual(["shop", "reports"]);
+		expect(plan.runtimes.find(({ name }) => name === "reports")).toMatchObject({
+			subscriptions: ["Audit"],
+			schedules: ["shop.daily"],
+			mailers: ["Notifications"],
+		});
+	});
+
 	it("refuses a build that does not match the catalog", () => {
 		expect(() =>
 			planDeployment({ ...catalog, fingerprint: "other" }, build, "local"),

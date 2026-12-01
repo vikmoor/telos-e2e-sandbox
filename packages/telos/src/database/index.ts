@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { getTableName, is, sql, Table } from "drizzle-orm";
+import { getTableName, is, ne, sql, Table } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
+import { emailSubmissions } from "../email/schema.ts";
+import { deliveryRecords, eventRecords } from "../events/schema.ts";
 import { assertWritable } from "../internal/runtime/effects.ts";
 import { createLazyHandle } from "../internal/runtime/handle.ts";
 import { logger, resolveResource } from "../internal/runtime/index.ts";
@@ -16,13 +18,18 @@ import {
 	setOutboxRecorder,
 	type UnitOfWorkFrame,
 } from "../internal/runtime/transaction.ts";
+import { traceparent } from "../trace/index.ts";
 import {
 	type IdempotencyConflict,
 	type IdempotencyOptions,
 	idempotencyRequests,
 	idempotent,
 } from "./idempotency.ts";
-import { outboxEntries, relayOutbox } from "./outbox.ts";
+import {
+	EVENT_OUTBOX_OPERATION,
+	outboxEntries,
+	relayOutbox,
+} from "./outbox.ts";
 import { pgErrorOf } from "./pg-error.ts";
 
 export type { IdempotencyConflict, IdempotencyOptions } from "./idempotency.ts";
@@ -34,8 +41,8 @@ export {
 } from "./pg-error.ts";
 
 export type DatabaseOptions<Schema extends Record<string, unknown>> = {
-	/** Directory of ordered `*.sql` migrations, relative to the declaring file. */
-	readonly migrations: string;
+	/** Directory of ordered `*.sql` migrations, relative to the declaring file. Defaults to `./migrations`. */
+	readonly migrations?: string;
 	/** Include the framework ledger in this database’s generated migrations. */
 	readonly idempotency?: boolean;
 	/**
@@ -43,6 +50,8 @@ export type DatabaseOptions<Schema extends Record<string, unknown>> = {
 	 * `.enqueue()` inside a unit of work commits with the data.
 	 */
 	readonly outbox?: boolean;
+	/** Include topic storage and its transactional outbox in generated migrations. */
+	readonly events?: boolean;
 	/** Drizzle schema, enabling the relational `db.query.*` API. */
 	readonly schema?: Schema;
 };
@@ -303,10 +312,17 @@ async function relayDatabase(key: string): Promise<number> {
 		// Not bound in this process (a repository test, say): nothing to relay to or from.
 		return 0;
 	}
-	return relayOutbox(db, (entries) =>
-		jobs.accept(
-			entries.map((entry) => ({ ...entry, input: entry.input.value })),
-		),
+	return relayOutbox(
+		db,
+		(entries) =>
+			jobs.accept(
+				entries.map((entry) => ({
+					...entry,
+					input: entry.input.value,
+					traceparent: entry.input.traceparent,
+				})),
+			),
+		ne(outboxEntries.operation, EVENT_OUTBOX_OPERATION),
 	);
 }
 
@@ -322,20 +338,22 @@ setOutboxRecorder(async (frame, job) => {
 		throw new Error(
 			"Await the active savepoint before enqueueing in the enclosing transaction.",
 		);
-	const key = [...frame.transactions.keys()].find((candidate) =>
-		outboxDatabases.has(candidate),
+	const key = [...frame.transactions.keys()].find(
+		(candidate) =>
+			outboxDatabases.has(candidate) &&
+			(job.databaseKey === undefined || candidate === job.databaseKey),
 	);
 	if (!key)
 		throw new Error(
 			`${job.operation}.enqueue() inside a unit of work needs \`outbox: true\` on that database, so the job commits with the data. Otherwise enqueue after the unit of work.`,
 		);
-	const id = randomUUID();
+	const id = job.id ?? randomUUID();
 	await (frame.transactions.get(key) as Drizzled<Record<string, never>>)
 		.insert(outboxEntries)
 		.values({
 			id,
 			operation: job.operation,
-			input: { value: job.input },
+			input: { value: job.input, traceparent: traceparent() },
 			submissionKey: job.key ?? null,
 			fingerprint: job.fingerprint,
 			maxAttempts: job.maxAttempts,
@@ -361,40 +379,40 @@ setOutboxRecorder(async (frame, job) => {
 export function database<
 	const Name extends string,
 	Schema extends Record<string, unknown> = Record<string, never>,
->(name: Name, options: DatabaseOptions<Schema>): Database<Name, Schema> {
+>(name: Name, options: DatabaseOptions<Schema> = {}): Database<Name, Schema> {
 	if (!/^[A-Z][A-Za-z0-9]*$/u.test(name)) {
 		throw new Error(
 			`Database name "${name}" must be PascalCase (e.g. "Notes").`,
 		);
 	}
-	if (!options.migrations) {
+	if (options.migrations !== undefined && !options.migrations) {
 		throw new Error(`Database "${name}" must declare a migrations directory.`);
 	}
-	if (
-		options.idempotency &&
-		options.schema &&
-		("telosIdempotency" in options.schema ||
-			Object.values(options.schema).some(
-				(value) =>
-					is(value, Table) && getTableName(value) === "telos_idempotency",
-			))
-	)
-		throw new Error(
-			"telos_idempotency and telosIdempotency are reserved for the framework ledger",
-		);
-	if (
-		options.outbox &&
-		options.schema &&
-		("telosOutbox" in options.schema ||
-			Object.values(options.schema).some(
-				(value) => is(value, Table) && getTableName(value) === "telos_outbox",
-			))
-	)
-		throw new Error(
-			"telos_outbox and telosOutbox are reserved for the framework outbox",
-		);
+	const outbox = options.outbox || options.events;
+	const frameworkSchema = {
+		...(options.idempotency ? { telosIdempotency: idempotencyRequests } : {}),
+		...(outbox ? { telosOutbox: outboxEntries } : {}),
+		...(options.outbox ? { telosEmailSubmissions: emailSubmissions } : {}),
+		...(options.events
+			? { telosEvents: eventRecords, telosEventDeliveries: deliveryRecords }
+			: {}),
+	};
+	if (options.schema) {
+		for (const [name, table] of Object.entries(frameworkSchema)) {
+			if (
+				name in options.schema ||
+				Object.values(options.schema).some(
+					(value) =>
+						is(value, Table) && getTableName(value) === getTableName(table),
+				)
+			)
+				throw new Error(
+					`${getTableName(table)} and ${name} are reserved for the framework`,
+				);
+		}
+	}
 	const key = databaseResourceKey(name);
-	if (options.outbox) outboxDatabases.add(key);
+	if (outbox) outboxDatabases.add(key);
 	return createLazyHandle<
 		Drizzled<Schema>,
 		{
@@ -412,14 +430,8 @@ export function database<
 			[DATABASE_META]: {
 				name,
 				schema:
-					options.idempotency || options.outbox
-						? {
-								...options.schema,
-								...(options.idempotency
-									? { telosIdempotency: idempotencyRequests }
-									: {}),
-								...(options.outbox ? { telosOutbox: outboxEntries } : {}),
-							}
+					options.idempotency || outbox
+						? { ...options.schema, ...frameworkSchema }
 						: options.schema,
 			},
 			unitOfWork: unitOfWorkFor(key, name, options.idempotency === true),

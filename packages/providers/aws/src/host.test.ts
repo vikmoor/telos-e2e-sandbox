@@ -2,12 +2,7 @@ import type { PreviewRecord } from "telos/platform";
 import { putStoredReceipt, withFixtures } from "telos/platform/fixtures";
 import { describe, expect, it } from "vitest";
 import type { AwsClients, Sender } from "./clients.ts";
-import {
-	awsHost,
-	connectAwsHost,
-	defaultBucketName,
-	renderAwsHost,
-} from "./host.ts";
+import { awsHost, connectAwsHost, defaultBucketName } from "./host.ts";
 
 /** In-memory AWS: dispatches on command class name, records every call. */
 function fakeAws(
@@ -162,19 +157,6 @@ describe("connectAwsHost", () => {
 		expect(second.steps.every((step) => !step.created)).toBe(true);
 		expect(fake.calls).not.toContain("CreateBucketCommand");
 		expect(fake.calls).not.toContain("CreateKeyCommand");
-	});
-
-	it("renders the host expression with only the non-default fields", () => {
-		const expression = renderAwsHost({
-			account: "123456789012",
-			region: "us-east-2",
-			bucket: "telos-123456789012-us-east-2",
-			kmsAlias: "alias/telos",
-			profile: "dev",
-		});
-		expect(expression).toBe(
-			'awsHost({ account: "123456789012", region: "us-east-2", profile: "dev" })',
-		);
 	});
 });
 

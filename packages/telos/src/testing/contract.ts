@@ -15,11 +15,11 @@ export type ContractTarget<R> = {
  * fake. This is what keeps a fake honest.
  *
  * ```ts
- * const contract = repositoryContract<NoteRepository>((repo) => {
+ * const noteContract = contract<NoteRepository>((repo) => {
  *   it("returns null for a missing id", async () => expect(await repo().find("x")).toBeNull());
  * });
- * contract.verify("drizzle", { create: async () => { app = await createTestApp(); return noteRepository; }, dispose: () => app.dispose() });
- * contract.verify("fake", { create: () => noteRepository.fake({ ... }) });
+ * noteContract.verify("drizzle", { create: async () => { app = await createTestApp(); return noteRepository; }, dispose: () => app.dispose() });
+ * noteContract.verify("fake", { create: () => noteRepository.fake({ ... }) });
  * ```
  */
 export function contract<R>(cases: ContractCases<R>): {
@@ -39,15 +39,10 @@ export function contract<R>(cases: ContractCases<R>): {
 				});
 				cases(() => {
 					if (!current)
-						throw new Error(
-							"Repository contract: no implementation is active.",
-						);
+						throw new Error("Contract: no implementation is active.");
 					return current;
 				});
 			});
 		},
 	};
 }
-
-/** @deprecated Use `contract`. */
-export const repositoryContract = contract;

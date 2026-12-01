@@ -15,6 +15,7 @@ import { aws, route53 } from "../../providers/aws/src/index.ts";
 import { cloudflare } from "../../providers/cloudflare/src/index.ts";
 import { local } from "../../providers/local/src/index.ts";
 import { neon } from "../../providers/neon/src/index.ts";
+import { upstash } from "../../providers/upstash/src/index.ts";
 
 /**
  * `PROVIDER_PACKAGES` states what each bundled package realizes; each
@@ -27,6 +28,7 @@ describe("the provider table and the bundled packages", () => {
 		aws: aws({ region: "us-east-2" }),
 		local: local(),
 		neon: neon(),
+		upstash: upstash({ email: "developer@example.test" }),
 		external: externalDatabaseProvider,
 	};
 
@@ -72,18 +74,22 @@ describe("the provider table and the bundled packages", () => {
 
 	it("derives what a document may use each package as", () => {
 		expect(KNOWN_PROVIDERS).toEqual({
-			aws: ["provider", "runtime", "database", "webApp"],
+			aws: ["provider", "runtime", "database", "bucket", "webApp"],
 			local: ["provider"],
 			neon: ["database"],
+			upstash: ["cache"],
 			external: ["database"],
 			cloudflare: ["dns"],
 			route53: ["dns"],
 		});
 		expect(placeableOn("database")).toEqual(["aws", "neon", "external"]);
+		expect(placeableOn("bucket")).toEqual(["aws"]);
+		expect(placeableOn("cache")).toEqual(["upstash"]);
 		expect(placeableOn("runtime")).toEqual(["aws"]);
 		expect(providerCapabilities("aws")).toEqual([
 			"runtime",
 			"database",
+			"bucket",
 			"webApp",
 			"dns",
 		]);
@@ -104,6 +110,7 @@ describe("the provider table and the bundled packages", () => {
 			aws: null,
 			local: null,
 			neon: "NeonApiKey",
+			upstash: "UpstashApiKey",
 			external: null,
 			cloudflare: "CloudflareApiToken",
 			route53: null,

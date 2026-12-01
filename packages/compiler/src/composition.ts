@@ -1,4 +1,8 @@
 import { dirname, relative, resolve } from "node:path";
+import { DEFAULT_MAX_ATTEMPTS, DEFAULT_RETENTION_DAYS } from "telos/events";
+import { COORDINATION_DATABASE } from "telos/internal/coordination-schema";
+import { validateWire } from "telos/internal/wire";
+import { normalizeSchedule, type RegisteredSchedule } from "telos/schedules";
 import ts from "typescript";
 import { checkEndpointArchitecture } from "./architecture.ts";
 import { defaultExport, literalProperty, literalValue } from "./ast.ts";
@@ -8,10 +12,20 @@ import {
 	checkResourceOwnership,
 	type ResourceOwner,
 } from "./boundaries.ts";
-import { ContractUnknownError, compileEndpoint } from "./contracts.ts";
+import {
+	ContractUnknownError,
+	compileEndpoint,
+	schemaFor,
+} from "./contracts.ts";
+import {
+	declarationFiles,
+	directDeclarations,
+	discoveryDirectory,
+} from "./declaration-discovery.ts";
 import {
 	checkResourceRegistrations,
 	type DependencyRoot,
+	operationRoots,
 	walkValueDependencies,
 } from "./dependencies.ts";
 import { CompilationError, Diagnostics } from "./diagnostics.ts";
@@ -20,10 +34,13 @@ import type {
 	ApiManifest,
 	ApplicationManifest,
 	DatabaseManifest,
+	MailerManifest,
 	ModuleManifest,
 	NamedDeclaration,
 	PortManifest,
 	RuntimeManifest,
+	SubscriptionManifest,
+	TopicManifest,
 	WebAppManifest,
 } from "./model.ts";
 import { checkQueryEffects } from "./query-effects.ts";
@@ -74,11 +91,11 @@ function checkModuleDependencies(
 	for (const api of apis) {
 		const allowed = allowedByModule.get(api.module);
 		if (!allowed) continue;
-		const handler = endpoints.get(api.address)?.arguments[1];
-		if (!handler) continue;
+		const call = endpoints.get(api.address);
+		if (!call) continue;
 		walkValueDependencies(
 			program,
-			[{ node: handler, label: api.address }],
+			operationRoots(program.getTypeChecker(), call, api.address),
 			(node) => {
 				if (
 					ts.isCallExpression(node) &&
@@ -108,15 +125,7 @@ function checkModuleDependencies(
 	}
 }
 
-/** Resolve only static references and literals; never execute application code. */
-export function compileComposition(
-	program: ts.Program,
-	root: string,
-	appFile: string,
-	diagnostics = new Diagnostics(root),
-	bootstrap = false,
-	design = false,
-): ApplicationManifest {
+function compositionSyntax(program: ts.Program, root: string) {
 	const checker = program.getTypeChecker();
 	const fail = (node: ts.Node, message: string): never => {
 		const error = new Diagnostics(root);
@@ -174,10 +183,14 @@ export function compileComposition(
 		factory: Factory,
 	): ts.CallExpression => {
 		const node = dereference(expression);
+		const label =
+			factory === "api"
+				? "query(), command(), or rawHttp()"
+				: `${factory}(...)`;
 		if (!ts.isCallExpression(node))
-			return fail(node, `Expected a direct ${factory}(...) declaration.`);
+			return fail(node, `Expected a direct ${label} declaration.`);
 		if (factoryOf(program, node) !== factory)
-			return fail(node, `Expected Telos ${factory}(...).`);
+			return fail(node, `Expected Telos ${label}.`);
 		return node;
 	};
 	const object = (
@@ -226,13 +239,8 @@ export function compileComposition(
 	};
 	const array = (
 		expression: ts.Expression | undefined,
-		context: ts.Node,
-		required = false,
 	): readonly ts.Expression[] => {
-		if (!expression)
-			return required
-				? fail(context, "Application must explicitly register modules: [...].")
-				: [];
+		if (!expression) return [];
 		const node = dereference(expression);
 		if (!ts.isArrayLiteralExpression(node))
 			return fail(node, "Composition must use a static array literal.");
@@ -240,6 +248,225 @@ export function compileComposition(
 			if (ts.isSpreadElement(element) || ts.isOmittedExpression(element))
 				fail(element, "Composition arrays cannot contain spreads or holes.");
 		return node.elements;
+	};
+	const applicationModules = (
+		options: Map<string, ts.Expression>,
+		application: ts.CallExpression,
+	) => {
+		const modules = options.get("modules");
+		if (modules) return array(modules);
+		const runtimes = options.get("runtimes");
+		if (!runtimes)
+			return fail(
+				application,
+				"Application must register modules or declare runtimes.",
+			);
+		const declared = object(runtimes, application);
+		if (!declared.size)
+			return fail(
+				runtimes,
+				"Application must declare at least one runtime when modules are omitted.",
+			);
+		return [
+			...new Set(
+				[...declared.values()].flatMap((members) =>
+					array(members).map((member) => call(member, "defineModule")),
+				),
+			),
+		];
+	};
+	const applicationEntry = (appFile: string) => {
+		const source = program.getSourceFile(appFile);
+		const entry = source && defaultExport(source);
+		if (!entry)
+			throw new Error(
+				`${appFile} must default-export defineApplication({ name, modules }).`,
+			);
+		const application = call(entry, "defineApplication");
+		const options = object(application.arguments[0], application);
+		return { application, options };
+	};
+	return {
+		checker,
+		fail,
+		symbolAt,
+		unalias,
+		dereference,
+		call,
+		object,
+		checkFields,
+		array,
+		applicationModules,
+		applicationEntry,
+	};
+}
+
+const discoveryFields = {
+	api: "endpoints",
+	schedule: "schedules",
+	topic: "topics",
+	subscription: "subscriptions",
+	database: "databases",
+	port: "ports",
+	repository: "repositories",
+	reader: "readers",
+	secret: "secrets",
+	bucket: "buckets",
+	fileCollection: "fileCollections",
+	auditLog: "auditLogs",
+	cache: "caches",
+	rateLimit: "rateLimits",
+	lock: "locks",
+	mailer: "mailers",
+} as const;
+
+function moduleDiscovery(
+	syntax: ReturnType<typeof compositionSyntax>,
+	modules: readonly ts.Expression[],
+	diagnostics: Diagnostics,
+) {
+	const plans = new Map<ts.CallExpression, Map<string, Set<Factory>>>();
+	const boundaries = new Set<string>();
+	for (const expression of modules) {
+		diagnostics.capture("TELOS_COMPOSITION", expression, () => {
+			const module = syntax.call(expression, "defineModule");
+			boundaries.add(dirname(module.getSourceFile().fileName));
+			plans.set(module, new Map());
+		});
+	}
+	for (const [module, files] of plans) {
+		diagnostics.capture("TELOS_COMPOSITION", module, () => {
+			const definition = syntax.object(module.arguments[0], module);
+			const option = definition.get("discover");
+			const discover = option
+				? literalValue(syntax.dereference(option), "Module discovery")
+				: true;
+			if (typeof discover !== "boolean" && typeof discover !== "string")
+				syntax.fail(
+					option ?? module,
+					"discover must be a boolean or a module-relative directory.",
+				);
+			const file = module.getSourceFile().fileName;
+			const base =
+				typeof discover === "string"
+					? discoveryDirectory(file, discover)
+					: dirname(file);
+			const directories = new Map<string, Set<Factory>>();
+			for (const [factory, key] of Object.entries(discoveryFields)) {
+				const field = definition.get(key);
+				const endpoint =
+					key === "endpoints" && field && syntax.dereference(field);
+				const path =
+					endpoint && ts.isStringLiteral(endpoint)
+						? discoveryDirectory(file, endpoint.text)
+						: !field && discover
+							? base
+							: undefined;
+				if (!path) continue;
+				const kinds = directories.get(path) ?? new Set<Factory>();
+				kinds.add(factory as Factory);
+				directories.set(path, kinds);
+			}
+			for (const [path, kinds] of directories) {
+				// An explicitly configured subdirectory also respects nested module ownership.
+				let parent = path;
+				while (parent !== dirname(file)) {
+					if (boundaries.has(parent))
+						syntax.fail(
+							module,
+							`Discovery directory "${path}" belongs to a nested module.`,
+						);
+					parent = dirname(parent);
+				}
+				for (const candidate of declarationFiles(path, boundaries)) {
+					const existing = files.get(candidate);
+					if (existing) files.set(candidate, new Set([...existing, ...kinds]));
+					else files.set(candidate, kinds);
+				}
+			}
+		});
+	}
+	return plans;
+}
+
+export function discoveryCandidates(
+	program: ts.Program,
+	root: string,
+	appFile: string,
+) {
+	const syntax = compositionSyntax(program, root);
+	const diagnostics = new Diagnostics(root);
+	const candidates = new Map<string, Set<Factory>>();
+	diagnostics.capture(
+		"TELOS_COMPOSITION",
+		program.getSourceFile(appFile),
+		() => {
+			const { application, options } = syntax.applicationEntry(appFile);
+			const modules = syntax.applicationModules(options, application);
+			for (const files of moduleDiscovery(
+				syntax,
+				modules,
+				diagnostics,
+			).values())
+				for (const [file, kinds] of files)
+					candidates.set(
+						file,
+						new Set([...(candidates.get(file) ?? []), ...kinds]),
+					);
+		},
+	);
+	return candidates;
+}
+
+/** Resolve only static references and literals; never execute application code. */
+export function compileComposition(
+	program: ts.Program,
+	root: string,
+	appFile: string,
+	diagnostics = new Diagnostics(root),
+	bootstrap = false,
+	design = false,
+	onModule?: (
+		name: string,
+		declaration: ts.CallExpression,
+		endpoints: ts.Expression | undefined,
+		discoveryBase: string | undefined,
+	) => void,
+): ApplicationManifest {
+	const syntax = compositionSyntax(program, root);
+	const {
+		checker,
+		fail,
+		symbolAt,
+		unalias,
+		dereference,
+		call,
+		object,
+		checkFields,
+		array,
+		applicationModules,
+		applicationEntry,
+	} = syntax;
+	// Schedule input and overrides are static JSON, so the compiler never executes app code.
+	const scheduleValue = (expression: ts.Expression): unknown => {
+		const node = dereference(expression);
+		if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+		if (
+			ts.isPrefixUnaryExpression(node) &&
+			node.operator === ts.SyntaxKind.MinusToken &&
+			ts.isNumericLiteral(node.operand)
+		)
+			return -Number(node.operand.text);
+		if (ts.isArrayLiteralExpression(node))
+			return array(node).map(scheduleValue);
+		if (ts.isObjectLiteralExpression(node))
+			return Object.fromEntries(
+				[...object(node, node)].map(([key, value]) => [
+					key,
+					scheduleValue(value),
+				]),
+			);
+		return literalValue(node, "Schedule value");
 	};
 	const nameOf = (
 		expression: ts.Expression | undefined,
@@ -286,15 +513,14 @@ export function compileComposition(
 			"Registered endpoints and resources must be exported from their declaration module.",
 		);
 	};
-	const source = program.getSourceFile(appFile);
-	const entry = source && defaultExport(source);
-	if (!entry)
-		throw new Error(
-			`${appFile} must default-export defineApplication({ name, modules }).`,
-		);
-	const application = call(entry, "defineApplication");
-	const options = object(application.arguments[0], application);
-	checkFields(options, ["name", "modules", "webApps", "runtimes"]);
+	const { application, options } = applicationEntry(appFile);
+	checkFields(options, [
+		"name",
+		"modules",
+		"webApps",
+		"runtimes",
+		"fileCollections",
+	]);
 	const app = {
 		name: nameOf(options.get("name"), application),
 		file: relative(root, appFile).split("\\").join("/"),
@@ -303,10 +529,44 @@ export function compileComposition(
 	const moduleOf = new Map<ts.Node, string>();
 	const moduleDependsOnNodes = new Map<string, readonly ts.Expression[]>();
 	const apis: ApiManifest[] = [];
+	const schedules: RegisteredSchedule[] = [];
+	const scheduleNodes: { module: string; expression: ts.Expression }[] = [];
 	const databases: DatabaseManifest[] = [];
+	const topics: TopicManifest[] = [];
+	const subscriptions: SubscriptionManifest[] = [];
+	const databaseDeclarations = new Map<
+		ts.CallExpression,
+		{ name: string; module: string; events: boolean }
+	>();
+	const topicDeclarations = new Map<ts.CallExpression, TopicManifest>();
+	const eventDeclarations: {
+		declaration: ts.CallExpression;
+		module: string;
+		name: string;
+		kind: "topic" | "subscription";
+	}[] = [];
 	const ports: PortManifest[] = [];
 	const repositories: NamedDeclaration[] = [];
 	const readers: NamedDeclaration[] = [];
+	const audits: NamedDeclaration[] = [];
+	const auditReferences: {
+		declaration: ts.CallExpression;
+		database: ts.CallExpression;
+		module: string;
+		name: string;
+	}[] = [];
+	const fileCollections: NamedDeclaration[] = [];
+	const buckets: NamedDeclaration[] = [];
+	const caches: NamedDeclaration[] = [];
+	const rateLimits: NamedDeclaration[] = [];
+	const locks: NamedDeclaration[] = [];
+	const mailers: MailerManifest[] = [];
+	const mailerReferences: {
+		module: string;
+		declaration: ts.CallExpression;
+		database: ts.CallExpression;
+		apiKey: ts.CallExpression;
+	}[] = [];
 	const secrets: NamedDeclaration[] = [];
 	const webApps: WebAppManifest[] = [];
 	const names = new Set<string>();
@@ -325,25 +585,56 @@ export function compileComposition(
 			);
 		registered.add(node);
 	};
-	for (const expression of array(options.get("modules"), application, true)) {
+	const registeredModules = applicationModules(options, application);
+	const discovery = moduleDiscovery(syntax, registeredModules, diagnostics);
+	for (const expression of registeredModules) {
 		diagnostics.capture("TELOS_COMPOSITION", expression, () => {
 			const moduleCall = call(expression, "defineModule");
 			const definition = object(moduleCall.arguments[0], moduleCall);
 			checkFields(definition, [
 				"name",
 				"endpoints",
+				"discover",
+				"schedules",
 				"dependsOn",
 				"pureDomain",
+				"auditLogs",
+				"fileCollections",
 				"databases",
 				"ports",
 				"repositories",
 				"readers",
 				"secrets",
+				"buckets",
+				"caches",
+				"rateLimits",
+				"locks",
+				"topics",
+				"subscriptions",
+				"mailers",
 			]);
 			const module = nameOf(definition.get("name"), moduleCall);
 			if (!/^[a-z][a-z0-9-]*$/u.test(module))
 				fail(moduleCall, "Module name must be lowercase kebab-case.");
 			unique("module", module, moduleCall);
+			const setting = definition.get("endpoints");
+			const resolved = setting && dereference(setting);
+			const directory =
+				resolved && ts.isStringLiteral(resolved) ? resolved : undefined;
+			const opt = definition.get("discover");
+			const mode = opt
+				? literalValue(dereference(opt), "Module discovery")
+				: true;
+			const base =
+				typeof mode === "string"
+					? discoveryDirectory(moduleCall.getSourceFile().fileName, mode)
+					: dirname(moduleCall.getSourceFile().fileName);
+			onModule?.(
+				module,
+				moduleCall,
+				directory ?? setting,
+				!setting && mode ? base : undefined,
+			);
 			const pureDomainExpr = definition.get("pureDomain");
 			const pureDomain =
 				pureDomainExpr !== undefined
@@ -357,15 +648,51 @@ export function compileComposition(
 			});
 			moduleOf.set(moduleCall, module);
 			if (definition.has("dependsOn")) {
-				moduleDependsOnNodes.set(
-					module,
-					array(definition.get("dependsOn"), moduleCall),
-				);
+				moduleDependsOnNodes.set(module, array(definition.get("dependsOn")));
 			}
-			for (const [name, endpoint] of object(
-				definition.get("endpoints"),
-				moduleCall,
-			)) {
+			const entries = new Map<string, ts.Expression>();
+			const resources = new Map<Factory, ts.Expression[]>();
+			for (const [file, kinds] of discovery.get(moduleCall) ?? []) {
+				const source = program.getSourceFile(file);
+				if (!source) continue;
+				for (const {
+					name,
+					initializer: endpoint,
+					factory,
+				} of directDeclarations(program, source)) {
+					if (!kinds.has(factory)) continue;
+					for (const [other, files] of discovery)
+						if (other !== moduleCall && files.get(file)?.has(factory))
+							fail(
+								endpoint,
+								`Ambiguous owner for ${factory} "${name}". Modules sharing a directory need distinct discovery directories or explicit registration.`,
+							);
+					if (factory !== "api") {
+						const list = resources.get(factory) ?? [];
+						list.push(endpoint);
+						resources.set(factory, list);
+						continue;
+					}
+					const previous = entries.get(name);
+					if (previous) {
+						const location = previous
+							.getSourceFile()
+							.getLineAndCharacterOfPosition(previous.getStart());
+						fail(
+							endpoint,
+							`Duplicate endpoint "${module}.${name}". First declared at ${fileOf(previous)}:${location.line + 1}.`,
+						);
+					}
+					entries.set(name, endpoint);
+				}
+			}
+			const members = (key: string, factory: Factory) =>
+				definition.has(key)
+					? array(definition.get(key))
+					: (resources.get(factory) ?? []);
+			for (const [name, endpoint] of directory || !setting
+				? entries
+				: object(setting, moduleCall)) {
 				diagnostics.capture("TELOS_CONTRACT", endpoint, () => {
 					if (!/^[a-zA-Z_$][\w$]*$/u.test(name) || name === "__proto__")
 						fail(
@@ -424,18 +751,59 @@ export function compileComposition(
 					apis.push({ ...contract, ...reference(endpointCall) });
 				});
 			}
+			if (!bootstrap && !design) {
+				for (const expression of members("schedules", "schedule"))
+					scheduleNodes.push({ module, expression });
+			}
+			if (!design) {
+				for (const [key, kind] of [
+					["topics", "topic"],
+					["subscriptions", "subscription"],
+				] as const) {
+					for (const resource of members(key, kind)) {
+						diagnostics.capture("TELOS_COMPOSITION", resource, () => {
+							const declaration = call(resource, kind);
+							const name = nameOf(declaration.arguments[0], declaration);
+							unique(kind, name, declaration);
+							eventDeclarations.push({ declaration, module, name, kind });
+						});
+					}
+				}
+			}
 			for (const [key, factory, target] of [
 				["databases", "database", databases],
 				["ports", "port", ports],
 				["repositories", "repository", repositories],
 				["readers", "reader", readers],
 				["secrets", "secret", secrets],
+				["buckets", "bucket", buckets],
+				["fileCollections", "fileCollection", fileCollections],
+				["auditLogs", "auditLog", audits],
+				["caches", "cache", caches],
+				["rateLimits", "rateLimit", rateLimits],
+				["locks", "lock", locks],
+				["mailers", "mailer", mailers],
 			] as const) {
+				if (key === "fileCollections" && options.has(key)) continue;
 				if (design && key !== "ports") continue;
-				for (const resource of array(definition.get(key), moduleCall)) {
+				for (const resource of members(key, factory)) {
 					diagnostics.capture("TELOS_COMPOSITION", resource, () => {
 						const declaration = call(resource, factory);
 						const name = nameOf(declaration.arguments[0], declaration);
+						if (
+							(factory === "bucket" ||
+								factory === "cache" ||
+								factory === "rateLimit" ||
+								factory === "lock" ||
+								factory === "mailer") &&
+							!/^[A-Z][A-Za-z0-9]*$/u.test(name)
+						)
+							fail(declaration, `Resource name "${name}" must be PascalCase.`);
+						if (factory === "database" && name === COORDINATION_DATABASE)
+							fail(
+								declaration,
+								`${COORDINATION_DATABASE} is reserved for coordination.`,
+							);
 						unique(factory, name, declaration);
 						resourceOwners.set(declaration, {
 							module,
@@ -487,27 +855,268 @@ export function compileComposition(
 									"migrations",
 									`Database "${name}" options`,
 								);
-							if (typeof migrations !== "string")
+							if (
+								migrations !== undefined &&
+								(typeof migrations !== "string" || !migrations)
+							)
 								fail(
 									declaration,
 									`Database "${name}" requires a literal migrations directory.`,
 								);
+							const events =
+								config !== undefined &&
+								literalProperty(
+									dereference(config),
+									"events",
+									`Database "${name}" options`,
+								) === true;
+							databaseDeclarations.set(declaration, { name, module, events });
 							databases.push({
 								...entry,
+								...(events ? { events: true as const } : {}),
 								migrations: relative(
 									root,
 									resolve(
 										dirname(declaration.getSourceFile().fileName),
-										migrations as string,
+										typeof migrations === "string"
+											? migrations
+											: "./migrations",
 									),
 								)
 									.split("\\")
 									.join("/"),
 							});
+						} else if (factory === "auditLog") {
+							const config = object(declaration.arguments[1], declaration);
+							checkFields(config, ["database"]);
+							const ref =
+								config.get("database") ??
+								fail(declaration, "Audit logs require a database.");
+							audits.push(entry);
+							auditReferences.push({
+								declaration,
+								database: call(ref, "database"),
+								module,
+								name,
+							});
+						} else if (factory === "mailer") {
+							const config = object(declaration.arguments[1], declaration);
+							checkFields(config, ["database", "resend"]);
+							const resend = object(config.get("resend"), declaration);
+							checkFields(resend, ["senderEnv", "apiKey"]);
+							const databaseRef =
+								config.get("database") ??
+								fail(declaration, "Mailer requires a database.");
+							const apiKeyRef =
+								resend.get("apiKey") ??
+								fail(declaration, "Mailer requires a Resend secret.");
+							const database = call(databaseRef, "database");
+							const apiKey = call(apiKeyRef, "secret");
+							const senderEnv = resend.has("senderEnv")
+								? nameOf(resend.get("senderEnv"), declaration)
+								: "MAIL_FROM";
+							if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(senderEnv))
+								fail(
+									declaration,
+									"Mailer senderEnv must be an environment variable name.",
+								);
+							mailers.push({
+								...entry,
+								senderEnv,
+								database: nameOf(database.arguments[0], database),
+								apiKey: nameOf(apiKey.arguments[0], apiKey),
+							});
+							mailerReferences.push({ module, declaration, database, apiKey });
 						} else (target as NamedDeclaration[]).push(entry);
 					});
 				}
 			}
+		});
+	}
+	for (const { module, expression } of scheduleNodes) {
+		diagnostics.capture("TELOS_SCHEDULE", expression, () => {
+			const declaration = call(expression, "schedule");
+			const name = nameOf(declaration.arguments[0], declaration);
+			const id = `${module}.${name}`;
+			unique("schedule", id, declaration);
+			const options = object(declaration.arguments[1], declaration);
+			checkFields(options, [
+				"command",
+				"cron",
+				"everyMs",
+				"every",
+				"input",
+				"overlap",
+				"environments",
+			]);
+			const command = options.get("command");
+			if (!command) return fail(declaration, "Schedule requires a command.");
+			const target = call(command, "api");
+			const contract = apis.find(
+				(api) => endpointNodes.get(api.address) === target,
+			);
+			if (!contract?.background || contract.mode !== "command")
+				return fail(
+					command,
+					"Schedule command must be a background command registered in the application.",
+				);
+			options.delete("command");
+			const registered: RegisteredSchedule = {
+				...normalizeSchedule(
+					name,
+					Object.fromEntries(
+						[...options].map(([key, value]) => [key, scheduleValue(value)]),
+					) as RegisteredSchedule,
+				),
+				id,
+				operation: contract.address,
+			};
+			const issues = contract.request
+				? validateWire(contract.request, registered.input)
+				: registered.input === undefined
+					? []
+					: [{ path: "$", message: "This command takes no input" }];
+			if (issues.length)
+				return fail(
+					declaration,
+					`Invalid schedule input: ${issues.map((issue) => `${issue.path} ${issue.message}`).join(", ")}.`,
+				);
+			schedules.push(registered);
+		});
+	}
+	const eventNumber = (
+		expression: ts.Expression | undefined,
+		fallback: number,
+		max: number,
+		label: string,
+		node: ts.Node,
+	) => {
+		if (!expression) return fallback;
+		const value = literalValue(dereference(expression), label);
+		if (
+			typeof value !== "number" ||
+			!Number.isInteger(value) ||
+			value < 1 ||
+			value > max
+		)
+			return fail(node, `${label} must be an integer between 1 and ${max}.`);
+		return value;
+	};
+	for (const { declaration, module, name, kind } of eventDeclarations) {
+		if (kind !== "topic") continue;
+		diagnostics.capture("TELOS_COMPOSITION", declaration, () => {
+			const options = object(declaration.arguments[1], declaration);
+			checkFields(options, ["database", "retentionDays"]);
+			const db =
+				options.get("database") ??
+				fail(declaration, "Topic requires an owning database.");
+			const database = databaseDeclarations.get(call(db, "database"));
+			if (!database?.events || database.module !== module)
+				return fail(
+					db,
+					`Topic "${name}" requires a database owned by "${module}" with events: true.`,
+				);
+			const type = checker.getTypeAtLocation(declaration);
+			const publish =
+				type.getProperty("publish") ??
+				fail(declaration, "Topic has no publish method.");
+			const parameter =
+				checker
+					.getTypeOfSymbolAtLocation(publish, declaration)
+					.getCallSignatures()[0]
+					?.getParameters()[0] ??
+				fail(declaration, "Topic has no payload type.");
+			const entry: TopicManifest = {
+				name,
+				module,
+				...reference(declaration),
+				database: database.name,
+				retentionDays: eventNumber(
+					options.get("retentionDays"),
+					DEFAULT_RETENTION_DAYS,
+					365000,
+					"retentionDays",
+					declaration,
+				),
+				payload: bootstrap
+					? { kind: "json" }
+					: schemaFor(
+							checker,
+							checker.getTypeOfSymbolAtLocation(parameter, declaration),
+							`Topic "${name}" payload`,
+						),
+			};
+			topicDeclarations.set(declaration, entry);
+			resourceOwners.set(declaration, { module, kind, name });
+			topics.push(entry);
+		});
+	}
+	for (const { declaration, module, name, kind } of eventDeclarations) {
+		if (kind !== "subscription") continue;
+		diagnostics.capture("TELOS_COMPOSITION", declaration, () => {
+			const options = object(declaration.arguments[1], declaration);
+			checkFields(options, ["topic", "maxAttempts"]);
+			const target =
+				options.get("topic") ??
+				fail(declaration, "Subscription requires a topic.");
+			const topic =
+				topicDeclarations.get(call(target, "topic")) ??
+				fail(target, `Subscription "${name}" refers to an unregistered topic.`);
+			const handler =
+				declaration.arguments[2] ??
+				fail(declaration, "Subscription requires a handler.");
+			dependencyRoots.push({ node: handler, label: `subscription ${name}` });
+			subscriptions.push({
+				name,
+				module,
+				...reference(declaration),
+				topic: topic.name,
+				maxAttempts: eventNumber(
+					options.get("maxAttempts"),
+					DEFAULT_MAX_ATTEMPTS,
+					100,
+					"maxAttempts",
+					declaration,
+				),
+			});
+		});
+	}
+	for (const ref of auditReferences)
+		diagnostics.capture("TELOS_COMPOSITION", ref.declaration, () => {
+			const owner = databaseDeclarations.get(ref.database);
+			if (!owner || owner.module !== ref.module)
+				return fail(
+					ref.declaration,
+					"An audit log requires a database registered in its module.",
+				);
+			const index = databases.findIndex((db) => db.name === owner.name);
+			const db = databases[index];
+			if (!db) return fail(ref.declaration, "Missing audit database.");
+			databases[index] = {
+				...db,
+				auditLogs: [...(db.auditLogs ?? []), ref.name].sort(),
+			};
+		});
+	for (const { module, declaration, database, apiKey } of mailerReferences) {
+		diagnostics.capture("TELOS_COMPOSITION", declaration, () => {
+			if (
+				resourceOwners.get(database)?.module !== module ||
+				resourceOwners.get(apiKey)?.module !== module
+			)
+				fail(
+					declaration,
+					"A mailer's database and Resend secret must be registered in its module.",
+				);
+			const config = database.arguments[1];
+			if (
+				!config ||
+				literalProperty(
+					dereference(config),
+					"outbox",
+					"Mailer database options",
+				) !== true
+			)
+				fail(declaration, "A mailer's database must declare outbox: true.");
 		});
 	}
 	for (const [moduleName, deps] of moduleDependsOnNodes) {
@@ -533,7 +1142,7 @@ export function compileComposition(
 			}
 		});
 	}
-	for (const expression of array(options.get("webApps"), application)) {
+	for (const expression of array(options.get("webApps"))) {
 		diagnostics.capture("TELOS_COMPOSITION", expression, () => {
 			const declaration = call(expression, "webApp");
 			const name = nameOf(declaration.arguments[0], declaration);
@@ -578,6 +1187,24 @@ export function compileComposition(
 		});
 	}
 	if (!bootstrap && !design) {
+		for (const api of apis) {
+			for (const [kind, name, declarations] of [
+				["cache", api.cache?.store, caches],
+				["rate limit", api.rateLimit?.limiter, rateLimits],
+			] as const) {
+				if (
+					name &&
+					!declarations.some(
+						(entry) => entry.name === name && entry.module === api.module,
+					)
+				)
+					diagnostics.add(
+						"TELOS_COMPOSITION",
+						`Operation ${api.address} must use a ${kind} owned by module "${api.module}". Register "${name}" there.`,
+						endpointNodes.get(api.address),
+					);
+			}
+		}
 		checkQueryEffects(program, apis, endpointNodes, diagnostics);
 		checkModuleDependencies(program, modules, apis, endpointNodes, diagnostics);
 		checkResourceOwnership(
@@ -591,13 +1218,38 @@ export function compileComposition(
 		checkCrossModuleTypeImports(
 			program,
 			root,
-			{ modules, databases, repositories, readers, secrets },
+			{
+				modules,
+				databases,
+				repositories,
+				readers,
+				secrets,
+				buckets,
+				caches,
+				rateLimits,
+				locks,
+				auditLogs: audits,
+				mailers,
+			},
 			diagnostics,
 		);
 		checkPureDomain(
 			program,
 			root,
-			{ modules, databases, repositories, readers, ports, secrets },
+			{
+				modules,
+				databases,
+				repositories,
+				readers,
+				ports,
+				secrets,
+				buckets,
+				caches,
+				rateLimits,
+				locks,
+				auditLogs: audits,
+				mailers,
+			},
 			diagnostics,
 		);
 		checkHandlerBoundaries(
@@ -625,13 +1277,38 @@ export function compileComposition(
 		checkCrossModuleTypeImports(
 			program,
 			root,
-			{ modules, databases, repositories, readers, secrets },
+			{
+				modules,
+				databases,
+				repositories,
+				readers,
+				secrets,
+				buckets,
+				caches,
+				rateLimits,
+				locks,
+				auditLogs: audits,
+				mailers,
+			},
 			diagnostics,
 		);
 		checkPureDomain(
 			program,
 			root,
-			{ modules, databases, repositories, readers, ports, secrets },
+			{
+				modules,
+				databases,
+				repositories,
+				readers,
+				ports,
+				secrets,
+				buckets,
+				caches,
+				rateLimits,
+				locks,
+				auditLogs: audits,
+				mailers,
+			},
 			diagnostics,
 		);
 	}
@@ -660,7 +1337,7 @@ export function compileComposition(
 				if (!/^[a-z][a-z0-9-]*$/u.test(name))
 					fail(members, `Runtime name "${name}" must be lowercase kebab-case.`);
 				const held: string[] = [];
-				for (const member of array(members, application)) {
+				for (const member of array(members)) {
 					const module =
 						moduleOf.get(call(member, "defineModule")) ??
 						fail(
@@ -703,6 +1380,14 @@ export function compileComposition(
 		repositories,
 		readers,
 		secrets,
+		buckets,
+		caches,
+		rateLimits,
+		locks,
+		topics,
+		subscriptions,
+		audits,
+		mailers,
 		webApps,
 	])
 		entries.sort((a, b) =>
@@ -714,6 +1399,9 @@ export function compileComposition(
 		version: 1,
 		app,
 		modules,
+		...(schedules.length
+			? { schedules: schedules.sort((a, b) => a.id.localeCompare(b.id)) }
+			: {}),
 		runtimes,
 		apis,
 		databases,
@@ -721,6 +1409,18 @@ export function compileComposition(
 		repositories,
 		readers,
 		secrets,
+		...(buckets.length ? { buckets } : {}),
+		...(caches.length ? { caches } : {}),
+		...(rateLimits.length ? { rateLimits } : {}),
+		...(locks.length ? { locks } : {}),
+		...(topics.length ? { topics } : {}),
+		...(subscriptions.length ? { subscriptions } : {}),
+		...(mailers.length ? { mailers } : {}),
 		webApps,
+		...(audits.length ? { auditLogs: audits } : {}),
+		...(fileCollections.length ? { fileCollections } : {}),
+		...(options.has("fileCollections") || fileCollections.length
+			? { hasFileCollections: true as const }
+			: {}),
 	};
 }

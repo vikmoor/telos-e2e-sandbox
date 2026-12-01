@@ -175,6 +175,8 @@ export type TelosConfig = {
 
 /** An environment as data: what `EnvironmentConfig` is in code. */
 export type EnvironmentSpec = {
+	/** Emit structured runtime spans on deployment. */
+	readonly tracing?: boolean;
 	/** Runtime sizing is independent of what the runtime runs on. */
 	readonly runtimeSettings?: Readonly<
 		Record<
@@ -196,6 +198,8 @@ export type EnvironmentSpec = {
 
 /** What an environment is made of, by declared name, for checks a document must pass against the application. */
 export type ComponentNames = {
+	readonly buckets?: readonly string[];
+	readonly caches?: readonly string[];
 	readonly runtimes: readonly string[];
 	readonly databases: readonly string[];
 	readonly webApps: readonly string[];
@@ -203,7 +207,7 @@ export type ComponentNames = {
 
 /**
  * A project's environments as a document the host keeps and the console
- * edits. A `telos.config.ts` that declares environments takes precedence.
+ * edits.
  */
 export type ConfigDocument = {
 	readonly version: 5;
@@ -318,7 +322,7 @@ export function upgradeConfigDocument(
 
 /** What `previews.branches` is answered with wherever a setting is written. */
 function retiredBranchesProblem(where: string): string {
-	return `${where}.branches is not supported: previews are made for pull requests, and by hand with \`telos preview create --from\`, never for pushed branches. Remove it.`;
+	return `${where}.branches is not supported: previews are made for pull requests. Remove it.`;
 }
 
 /**

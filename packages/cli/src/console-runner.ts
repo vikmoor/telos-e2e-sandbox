@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
-import { generate } from "@telos/compiler";
+import { type ApplicationManifest, generate } from "@telos/compiler";
 import {
-	loadConfig,
 	materializeConfig,
 	overrideConfig,
 	remoteHost,
-	stageConfig,
 } from "@telos/control-plane";
 import { awsHost } from "@telos/provider-aws";
 import {
@@ -124,10 +122,11 @@ export function runnerHost(): Host | undefined {
 export async function prepareConsoleRunner(
 	root: string,
 	command?: { readonly name: string },
-): Promise<void> {
+): Promise<ApplicationManifest | undefined> {
 	const snapshot = runnerSnapshot();
 	if (!snapshot) return;
-	if (generate(root).manifest.app.name !== snapshot.project)
+	const { manifest } = generate(root);
+	if (manifest.app.name !== snapshot.project)
 		throw new Error(
 			"Repository application name does not match the console project",
 		);
@@ -141,6 +140,7 @@ export async function prepareConsoleRunner(
 		...(environment !== undefined ? { only: environment } : {}),
 	});
 	overrideConfig(root, config);
+	return manifest;
 }
 
 /**
@@ -158,21 +158,9 @@ export function runnerEnvironment(
 			: snapshot.target;
 	return target && targetEnvironment(target);
 }
-export async function requireLocalOrConsole(
-	root: string,
-	stage: string,
-	from?: string,
-): Promise<void> {
-	if (runnerSnapshot()) return;
-	const config = await loadConfig(root, { stage: from ? undefined : stage });
-	if (
-		Object.values(config.environments).every(
-			(entry) => entry.provider.name === "local",
-		)
-	)
-		return;
-	if (stageConfig(config, from ?? stage).provider.name !== "local")
+export function requireLocalOrConsole(stage: string, from?: string): void {
+	if (!runnerSnapshot() && (stage !== "local" || from !== undefined))
 		throw new Error(
-			"Hosted deployments are managed by Telos Console. Open the environment there to deploy or remove it.",
+			"Hosted deployments are managed by Telos Console. This CLI only deploys or removes the built-in local environment.",
 		);
 }

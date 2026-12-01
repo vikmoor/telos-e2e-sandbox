@@ -2,7 +2,7 @@ import ts from "typescript";
 import { symbolAt } from "./symbols.ts";
 
 /** Resolve const aliases (including imports) without evaluating application code. */
-function staticExpression(
+export function staticExpression(
 	checker: ts.TypeChecker,
 	expression: ts.Expression,
 	context: string,
@@ -139,23 +139,7 @@ export function defaultExport(
 	return undefined;
 }
 
-/** `name(...)` call when the callee is the bare identifier `name`. */
-export function callOf(
-	expression: ts.Expression,
-	name: string,
-): ts.CallExpression | undefined {
-	const inner = unwrap(expression);
-	if (
-		ts.isCallExpression(inner) &&
-		ts.isIdentifier(inner.expression) &&
-		inner.expression.text === name
-	) {
-		return inner;
-	}
-	return undefined;
-}
-
-function unwrap(expression: ts.Expression): ts.Expression {
+export function unwrap(expression: ts.Expression): ts.Expression {
 	let current = expression;
 	while (
 		ts.isParenthesizedExpression(current) ||

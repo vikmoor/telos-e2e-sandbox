@@ -6,13 +6,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { canonicalJson } from "telos/internal/wire";
 import ts from "typescript";
 import {
 	type ContractBoundaryWarning,
 	checkContractBoundaries,
 } from "./boundaries.ts";
-import { type ApplicationCatalog, catalogPath } from "./catalog.ts";
-import { loadCompilerOptions } from "./compile.ts";
+import { initialApplicationProgram, loadCompilerOptions } from "./compile.ts";
 import { compileComposition } from "./composition.ts";
 import { compileEndpoint } from "./contracts.ts";
 import { walkValueDependencies } from "./dependencies.ts";
@@ -73,7 +73,12 @@ export type CompatibilityWarning = {
 		| "disabled_background_operation"
 		| "removed_exposed_endpoint"
 		| "removed_endpoint"
-		| "changed_http_route";
+		| "changed_http_route"
+		| "changed_operation_mode"
+		| "required_background_execution"
+		| "changed_job_request"
+		| "changed_idempotency"
+		| "changed_wire_contract";
 	readonly severity: "breaking" | "warning" | "info";
 	readonly address: string;
 	readonly movedTo?: string;
@@ -99,7 +104,7 @@ export type DesignCompileResult = {
 };
 
 export type CompileDesignOptions = {
-	readonly baselineCatalog?: ApplicationCatalog;
+	readonly baselineManifest?: ApplicationManifest;
 	/** Typecheck declared web apps against the projected `~telos/browser` surface. */
 	readonly checkWeb?: boolean;
 };
@@ -218,27 +223,6 @@ function objectLiteralHasKey(
 	return false;
 }
 
-function objectLiteralModeIsRaw(
-	source: ts.SourceFile,
-	obj: ts.ObjectLiteralExpression,
-): boolean {
-	for (const prop of obj.properties) {
-		if (
-			ts.isPropertyAssignment(prop) &&
-			(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-			prop.name.text === "mode"
-		) {
-			const inner = unwrapSyntax(prop.initializer);
-			if (ts.isStringLiteral(inner) && inner.text === "raw") return true;
-		}
-		if (ts.isSpreadAssignment(prop)) {
-			const spreadObj = resolveLocalConstObject(source, prop.expression);
-			if (spreadObj && objectLiteralModeIsRaw(source, spreadObj)) return true;
-		}
-	}
-	return false;
-}
-
 function isCallToAny(node: ts.Expression, names: ReadonlySet<string>): boolean {
 	const inner = unwrapSyntax(node);
 	return (
@@ -342,6 +326,10 @@ const MODULE_IMPL_FIELDS = new Set([
 	"repositories",
 	"readers",
 	"secrets",
+	"buckets",
+	"caches",
+	"rateLimits",
+	"locks",
 ]);
 
 const DESIGN_HANDLER_STUB =
@@ -351,8 +339,8 @@ const DESIGN_PORT_STUB =
 
 /**
  * Produce a virtual design-slice projection of one source file:
- * - Elides implementation-only fields (`databases`, `repositories`, `readers`, `secrets`) on `defineModule`.
- * - Elides handler arg 1 on `api()` calls whose arg 0 carries a self-sufficient contract (`output` + `input`, or `output` + zero-arg handler, or `mode: "raw"`).
+ * - Elides implementation-only resource fields on `defineModule`.
+ * - Elides handler arg 1 on operation declarations whose arg 0 carries a self-sufficient contract (`output` + `input`, or `output` + zero-arg handler, or a raw HTTP handler).
  * - Elides adapter bodies on `port()` calls while preserving `<T>`, `name`, and `unimplemented()` markers.
  * - Prunes imports that were only used by the elided spans, preserving line numbers.
  */
@@ -372,7 +360,12 @@ export function projectDesignFile(
 		"telos/module",
 		"defineModule",
 	);
-	const apiNames = importBindingNames(source, "telos/api", "api");
+	const rawNames = importBindingNames(source, "telos/api", "rawHttp");
+	const apiNames = new Set([
+		...rawNames,
+		...importBindingNames(source, "telos/api", "query"),
+		...importBindingNames(source, "telos/api", "command"),
+	]);
 	const unimplementedNames = importBindingNames(
 		source,
 		"telos/api",
@@ -409,16 +402,15 @@ export function projectDesignFile(
 						}
 					}
 				}
-			} else if (
-				apiNames.has(callee) &&
-				node.arguments[0] &&
-				node.arguments[1]
-			) {
+			} else if (apiNames.has(callee) && node.arguments[0]) {
 				const arg0 = node.arguments[0];
-				const arg1 = node.arguments[1];
+				const arg1 = node.arguments[1] ?? arg0;
 				if (!isCallToAny(arg1, unimplementedNames)) {
-					const obj = resolveLocalConstObject(source, arg0);
-					const isRaw = obj ? objectLiteralModeIsRaw(source, obj) : false;
+					const obj =
+						node.arguments.length === 2
+							? resolveLocalConstObject(source, arg0)
+							: undefined;
+					const isRaw = rawNames.has(callee);
 					const hasOutput = obj
 						? objectLiteralHasKey(source, obj, "output")
 						: false;
@@ -582,12 +574,18 @@ function implementationArgSpans(
 ): readonly { readonly start: number; readonly end: number }[] {
 	const spans: { start: number; end: number }[] = [];
 	const visit = (node: ts.Node): void => {
-		if (ts.isCallExpression(node) && node.arguments[1]) {
+		if (ts.isCallExpression(node)) {
 			const factory = factoryOf(program, node);
-			if (factory === "api" || factory === "port") {
+			const handler =
+				factory === "api"
+					? node.arguments.at(-1)
+					: factory === "port"
+						? node.arguments[1]
+						: undefined;
+			if (handler) {
 				spans.push({
-					start: node.arguments[1].getStart(source),
-					end: node.arguments[1].getEnd(),
+					start: handler.getStart(source),
+					end: handler.getEnd(),
 				});
 			}
 		}
@@ -673,6 +671,7 @@ function collectDynamicImportSpecifiers(rootNode: ts.Node): string[] {
 
 function inspectImplementation(
 	root: string,
+	realRoots: readonly string[],
 	manifest: ApplicationManifest,
 	options: ts.CompilerOptions,
 	designGenerated: Record<string, string>,
@@ -686,14 +685,13 @@ function inspectImplementation(
 		readonly repositories: readonly NamedDeclaration[];
 		readonly readers: readonly NamedDeclaration[];
 		readonly secrets: readonly NamedDeclaration[];
+		readonly buckets: readonly NamedDeclaration[];
+		readonly caches: readonly NamedDeclaration[];
+		readonly rateLimits: readonly NamedDeclaration[];
+		readonly locks: readonly NamedDeclaration[];
 	};
 } {
 	const appFile = discoverFiles(root).app;
-	const realRoots = [
-		appFile,
-		...manifest.apis.map((api) => resolve(root, api.file)),
-		...manifest.ports.map((port) => resolve(root, port.file)),
-	];
 	const program = createApplicationProgram(
 		root,
 		[...new Set(realRoots)],
@@ -715,6 +713,10 @@ function inspectImplementation(
 		repositories: realBootstrap?.repositories ?? [],
 		readers: realBootstrap?.readers ?? [],
 		secrets: realBootstrap?.secrets ?? [],
+		buckets: realBootstrap?.buckets ?? [],
+		caches: realBootstrap?.caches ?? [],
+		rateLimits: realBootstrap?.rateLimits ?? [],
+		locks: realBootstrap?.locks ?? [],
 	};
 
 	const endpoints: EndpointWorkItem[] = [];
@@ -742,7 +744,7 @@ function inspectImplementation(
 			? "contract_unknown"
 			: "defined";
 		const apiSource = program.getSourceFile(fullFile);
-		const handlerNode = apiCall?.arguments[1];
+		const handlerNode = apiCall?.arguments.at(-1);
 		if (!apiSource || !apiCall || !handlerNode) {
 			endpoints.push({
 				address: api.address,
@@ -755,7 +757,7 @@ function inspectImplementation(
 				diagnostics: [
 					{
 						code: "TELOS_UNCHECKABLE",
-						message: `Could not locate api() implementation for ${api.address}.`,
+						message: `Could not locate the implementation for ${api.address}.`,
 						file: api.file,
 					},
 				],
@@ -964,6 +966,10 @@ function inspectImplementation(
 		repositories: realResources.repositories,
 		readers: realResources.readers,
 		secrets: realResources.secrets,
+		buckets: realResources.buckets,
+		caches: realResources.caches,
+		rateLimits: realResources.rateLimits,
+		locks: realResources.locks,
 	};
 	const contractBoundaries = checkContractBoundaries(
 		program,
@@ -984,18 +990,22 @@ function dedupeDiagnostics(
 	return [...seen.values()];
 }
 
-/** Compare the design manifest against a catalog baseline to flag durability and compatibility hazards. */
-export function diffDesignAgainstCatalog(
-	baseline: ApplicationCatalog,
+/** Compare the design manifest against a baseline to flag durability and compatibility hazards. */
+export function compareCompatibility(
+	baseline: ApplicationManifest,
 	manifest: ApplicationManifest,
 ): readonly CompatibilityWarning[] {
+	const errorStatuses = (
+		errors: ApplicationManifest["apis"][number]["errors"],
+	) =>
+		Object.fromEntries(
+			Object.entries(errors ?? {}).map(([kind, error]) => [kind, error.status]),
+		);
 	const warnings: CompatibilityWarning[] = [];
 	const currentByAddress = new Map(
 		manifest.apis.map((api) => [api.address, api]),
 	);
-	const baselineAddresses = new Set(
-		baseline.modules.flatMap((mod) => mod.endpoints.map((ep) => ep.address)),
-	);
+	const baselineAddresses = new Set(baseline.apis.map((ep) => ep.address));
 	const addedBackgroundByName = new Map<string, string[]>();
 	for (const api of manifest.apis) {
 		if (!baselineAddresses.has(api.address) && api.background) {
@@ -1005,60 +1015,110 @@ export function diffDesignAgainstCatalog(
 		}
 	}
 
-	for (const mod of baseline.modules) {
-		for (const prev of mod.endpoints) {
-			const curr = currentByAddress.get(prev.address);
-			if (!curr) {
-				if (prev.background) {
-					const movedTo = addedBackgroundByName.get(prev.name)?.[0];
-					warnings.push({
-						kind: "removed_background_operation",
-						severity: "breaking",
-						address: prev.address,
-						...(movedTo ? { movedTo } : {}),
-						message: movedTo
-							? `Background operation "${prev.address}" was removed (appears moved to "${movedTo}"). Pending jobs for "${prev.address}" will fail with contract_changed unless drained or retained during rollout.`
-							: `Background operation "${prev.address}" was removed. Pending jobs for "${prev.address}" will fail with contract_changed unless drained first.`,
-					});
-				} else if (prev.http) {
-					warnings.push({
-						kind: "removed_exposed_endpoint",
-						severity: "warning",
-						address: prev.address,
-						message: `Exposed endpoint "${prev.address}" (${prev.http.method} ${prev.http.path}) was removed; browser clients and callers will break.`,
-					});
-				} else {
-					warnings.push({
-						kind: "removed_endpoint",
-						severity: "info",
-						address: prev.address,
-						message: `Endpoint "${prev.address}" was removed.`,
-					});
-				}
-				continue;
-			}
-			if (prev.background && !curr.background) {
+	for (const prev of baseline.apis) {
+		const curr = currentByAddress.get(prev.address);
+		if (!curr) {
+			if (prev.background) {
+				const movedTo = addedBackgroundByName.get(prev.name)?.[0];
 				warnings.push({
-					kind: "disabled_background_operation",
+					kind: "removed_background_operation",
 					severity: "breaking",
 					address: prev.address,
-					message: `Background execution was disabled on "${prev.address}". Pending jobs will fail with contract_changed.`,
+					...(movedTo ? { movedTo } : {}),
+					message: movedTo
+						? `Background operation "${prev.address}" was removed (appears moved to "${movedTo}"). Pending jobs for "${prev.address}" will fail with contract_changed unless drained or retained during rollout.`
+						: `Background operation "${prev.address}" was removed. Pending jobs for "${prev.address}" will fail with contract_changed unless drained first.`,
 				});
-			}
-			if (
-				prev.http &&
-				(!curr.expose ||
-					(curr.method && curr.method !== prev.http.method) ||
-					(curr.path && curr.path !== prev.http.path))
-			) {
+			} else if (prev.expose) {
 				warnings.push({
-					kind: "changed_http_route",
-					severity: "warning",
+					kind: "removed_exposed_endpoint",
+					severity: "breaking",
 					address: prev.address,
-					message: `HTTP route for "${prev.address}" changed from ${prev.http.method} ${prev.http.path} to ${curr.expose ? `${curr.method ?? "?"} ${curr.path ?? "?"}` : "unexposed"}.`,
+					message: `Exposed endpoint "${prev.address}" (${prev.method} ${prev.path}) was removed; browser clients and callers will break.`,
+				});
+			} else {
+				warnings.push({
+					kind: "removed_endpoint",
+					severity: "breaking",
+					address: prev.address,
+					message: `Endpoint "${prev.address}" was removed.`,
 				});
 			}
+			continue;
 		}
+		if (prev.background && !curr.background) {
+			warnings.push({
+				kind: "disabled_background_operation",
+				severity: "breaking",
+				address: prev.address,
+				message: `Background execution was disabled on "${prev.address}". Pending jobs will fail with contract_changed.`,
+			});
+		}
+		if (
+			prev.expose &&
+			!curr.httpPending &&
+			(!curr.expose || curr.method !== prev.method || curr.path !== prev.path)
+		) {
+			warnings.push({
+				kind: "changed_http_route",
+				severity: "breaking",
+				address: prev.address,
+				message: `HTTP route for "${prev.address}" changed from ${prev.method} ${prev.path} to ${curr.expose ? `${curr.method ?? "?"} ${curr.path ?? "?"}` : "unexposed"}.`,
+			});
+		}
+		const report = (
+			kind: CompatibilityWarning["kind"],
+			severity: CompatibilityWarning["severity"],
+			message: string,
+		) => warnings.push({ kind, severity, address: prev.address, message });
+		if (prev.mode !== curr.mode)
+			report(
+				"changed_operation_mode",
+				"breaking",
+				`Operation mode changed from ${prev.mode} to ${curr.mode}.`,
+			);
+		if (
+			curr.background?.mode === "required" &&
+			prev.background?.mode !== "required"
+		)
+			report(
+				"required_background_execution",
+				"breaking",
+				"The operation now requires background execution. Direct calls will fail.",
+			);
+		if (
+			prev.background &&
+			curr.background &&
+			!curr.contractUnknown &&
+			prev.jobFingerprint !== curr.jobFingerprint
+		)
+			report(
+				"changed_job_request",
+				"breaking",
+				"The queued request contract changed. Pending jobs will fail with contract_changed.",
+			);
+		if (
+			prev.idempotency &&
+			canonicalJson(prev.idempotency) !== canonicalJson(curr.idempotency)
+		)
+			report(
+				"changed_idempotency",
+				"breaking",
+				"The idempotency key or operation changed. Existing retries may no longer replay their results.",
+			);
+		if (
+			!curr.contractUnknown &&
+			(canonicalJson(prev.request) !== canonicalJson(curr.request) ||
+				canonicalJson(prev.response) !== canonicalJson(curr.response) ||
+				canonicalJson(errorStatuses(prev.errors)) !==
+					canonicalJson(errorStatuses(curr.errors)) ||
+				prev.refined !== curr.refined)
+		)
+			report(
+				"changed_wire_contract",
+				"breaking",
+				"The request, response, or declared errors changed. Review caller compatibility.",
+			);
 	}
 	return warnings;
 }
@@ -1232,7 +1292,14 @@ export function compileDesign(
 	const files = discoverFiles(root);
 	const compilerOptions = loadCompilerOptions(root);
 	const behaviorTests = discoverBehaviorTests(root);
-	const designRoots = [files.app, ...behaviorTests];
+	const sourceCache: SourceCache = new Map();
+	const { designRoots: appRoots, roots: realRoots } = initialApplicationProgram(
+		root,
+		files.app,
+		compilerOptions,
+		sourceCache,
+	);
+	const designRoots = [...appRoots, ...behaviorTests];
 	const { projected } = projectDesignSources(
 		root,
 		designRoots,
@@ -1245,13 +1312,12 @@ export function compileDesign(
 		compilerOptions,
 		true,
 	);
-	const sourceCache: SourceCache = new Map();
 	const diagnostics = new Diagnostics(root);
 
 	// Pass 1: extract contracts directly from the design projection.
 	const initial = createApplicationProgram(
 		root,
-		[files.app],
+		appRoots,
 		compilerOptions,
 		projected,
 		sourceCache,
@@ -1348,6 +1414,7 @@ export function compileDesign(
 
 	const status = inspectImplementation(
 		root,
+		realRoots,
 		manifest,
 		compilerOptions,
 		finalGenerated,
@@ -1360,17 +1427,14 @@ export function compileDesign(
 		repositories: status.realResources.repositories,
 		readers: status.realResources.readers,
 		secrets: status.realResources.secrets,
+		buckets: status.realResources.buckets,
+		caches: status.realResources.caches,
+		rateLimits: status.realResources.rateLimits,
+		locks: status.realResources.locks,
 	};
 
-	let baseline = options.baselineCatalog;
-	if (!baseline) {
-		const path = catalogPath(root);
-		if (existsSync(path)) {
-			baseline = JSON.parse(readFileSync(path, "utf8")) as ApplicationCatalog;
-		}
-	}
-	const compatibility = baseline
-		? diffDesignAgainstCatalog(baseline, enrichedManifest)
+	const compatibility = options.baselineManifest
+		? compareCompatibility(options.baselineManifest, enrichedManifest)
 		: [];
 	const webConsumers = options.checkWeb
 		? checkWebConsumers(root, enrichedManifest, finalBrowser)

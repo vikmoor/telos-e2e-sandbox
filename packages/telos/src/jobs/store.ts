@@ -9,6 +9,14 @@ import {
 	executeJob,
 } from "../internal/runtime/invoke.ts";
 import { canonicalJson } from "../internal/wire/index.ts";
+import type { RegisteredSchedule } from "../schedules/index.ts";
+import { ScheduleStore } from "../schedules/store.ts";
+import {
+	continueTrace,
+	recordQueueDelay,
+	runtimeSpan,
+	traceparent,
+} from "../trace/index.ts";
 import {
 	type EnqueueOptions,
 	type Job,
@@ -16,12 +24,15 @@ import {
 	type JobStatus,
 	jobContext,
 } from "./index.ts";
-import { JOBS_SQL } from "./schema.ts";
+import { JOBS_SQL, SCHEDULES_SQL, TRACE_SQL } from "./schema.ts";
 
 type Row = {
+	available_at: number | string;
+	lease_until: number | string | null;
 	id: string;
 	operation: string;
 	input: unknown;
+	traceparent?: string | undefined;
 	fingerprint: string;
 	status: JobStatus;
 	attempts: number;
@@ -29,16 +40,47 @@ type Row = {
 	created_at: string | number;
 	updated_at: string | number;
 	lease_token: string;
+	schedule_id?: string | null;
+	scheduled_for?: string | number | null;
 	result: unknown;
 	error: Job["error"];
 };
+export type InternalJobHandlers = Readonly<
+	Record<
+		string,
+		{
+			readonly fingerprint: string;
+			readonly run: (
+				id: string,
+				attempt: number,
+				maxAttempts: number,
+			) => Promise<void>;
+		}
+	>
+>;
+
 const LEASE_MS = 120_000;
 const jobFingerprintOf = (contract: ApiContract): string =>
 	contract.jobFingerprint ?? contract.fingerprint;
+const scheduleMetadata = (row: Row) =>
+	row.schedule_id && row.scheduled_for != null
+		? {
+				schedule: row.schedule_id,
+				scheduledFor: new Date(Number(row.scheduled_for)).toISOString(),
+			}
+		: {};
+// Earlier queued jobs and any running job block a new claim for the same schedule.
+const scheduleBlocked = `exists (
+	select 1 from telos_jobs earlier where earlier.schedule_id=j.schedule_id
+	and earlier.id <> j.id and (earlier.status='running' or
+		(earlier.status='pending' and (earlier.scheduled_for, earlier.id) < (j.scheduled_for, j.id)))
+)`;
 const jobOf = (row: Row): Job => ({
 	id: row.id,
+	...scheduleMetadata(row),
 	operation: row.operation,
 	input: row.input,
+	...(row.traceparent ? { traceparent: row.traceparent } : {}),
 	status: row.status,
 	attempts: row.attempts,
 	createdAt: Number(row.created_at),
@@ -49,12 +91,28 @@ const jobOf = (row: Row): Job => ({
 
 /** Durable PostgreSQL queue. Claims and completions are fenced by a unique lease token. */
 export class JobStore {
+	readonly schedules: ScheduleStore;
 	constructor(
 		private readonly client: MigrationClient,
 		private readonly now: () => number = Date.now,
 		/** The operations this worker may run. A runtime of a split application runs only its own; unset, any. */
 		private readonly only?: () => readonly string[],
-	) {}
+		schedules: {
+			definitions?: readonly RegisteredSchedule[];
+			environment?: string;
+			now?: () => number;
+		} = {},
+		private readonly internal: InternalJobHandlers = {},
+	) {
+		this.schedules = new ScheduleStore(
+			client,
+			schedules.definitions ?? [],
+			schedules.environment ?? "local",
+			schedules.now ?? now,
+			now,
+			only,
+		);
+	}
 	/**
 	 * Set by the host: moves jobs that committed through a database outbox into
 	 * this queue. Runs before every drain so a job survives a crash between its
@@ -62,7 +120,7 @@ export class JobStore {
 	 */
 	relay?: () => Promise<unknown>;
 	async initialize(): Promise<void> {
-		await this.client.exec(JOBS_SQL);
+		await this.client.exec(JOBS_SQL + SCHEDULES_SQL + TRACE_SQL);
 	}
 	/**
 	 * Take jobs from a database outbox. The entry ID is the job ID, so delivering
@@ -75,6 +133,7 @@ export class JobStore {
 			readonly id: string;
 			readonly operation: string;
 			readonly input: unknown;
+			traceparent?: string | undefined;
 			readonly submissionKey: string | null;
 			readonly fingerprint: string;
 			readonly maxAttempts: number;
@@ -83,8 +142,8 @@ export class JobStore {
 		for (const entry of entries) {
 			const inserted = await this.client.query<{ id: string }>(
 				`insert into telos_jobs
-   (id, operation, input, submission_key, fingerprint, max_attempts, available_at, created_at, updated_at)
-   values ($1,$2,$3::jsonb,$4,$5,$6,$7,$7,$7)
+   (id, operation, input, submission_key, fingerprint, max_attempts, available_at, created_at, updated_at,traceparent)
+   values ($1,$2,$3::jsonb,$4,$5,$6,$7,$7,$7,$8)
    on conflict do nothing returning id`,
 				[
 					entry.id,
@@ -94,6 +153,7 @@ export class JobStore {
 					entry.fingerprint,
 					entry.maxAttempts,
 					this.now(),
+					entry.traceparent ?? null,
 				],
 			);
 			if (inserted.rows.length > 0 || entry.submissionKey === null) continue;
@@ -132,8 +192,8 @@ export class JobStore {
 		const fingerprint = jobFingerprintOf(contract);
 		const result = await this.client.query<Row>(
 			`insert into telos_jobs
-   (id, operation, input, submission_key, fingerprint, max_attempts, available_at, created_at, updated_at)
-   values ($1,$2,$3::jsonb,$4,$5,$6,$7,$7,$7)
+   (id, operation, input, submission_key, fingerprint, max_attempts, available_at, created_at, updated_at,traceparent)
+   values ($1,$2,$3::jsonb,$4,$5,$6,$7,$7,$7,$8)
    on conflict (operation, submission_key) do nothing returning *`,
 			[
 				id,
@@ -143,6 +203,7 @@ export class JobStore {
 				fingerprint,
 				contract.background.maxAttempts ?? 5,
 				this.now(),
+				traceparent() ?? null,
 			],
 		);
 		let row = result.rows[0];
@@ -171,6 +232,32 @@ export class JobStore {
 		).rows[0];
 		return row ? jobOf(row) : null;
 	}
+	async inspectTiming(id: string, operation: string) {
+		const {
+			rows: [row],
+		} = await this.client.query<{
+			status: JobStatus;
+			available_at: number | string;
+			attempts: number;
+			max_attempts: number;
+			lease_until: number | string | null;
+			error: Job["error"];
+		}>(
+			"select status, available_at, lease_until, attempts, max_attempts, error from telos_jobs where id=$1 and operation=$2",
+			[id, operation],
+		);
+		return (
+			row && {
+				status: row.status,
+				checkedAt: this.now(),
+				attempts: row.attempts,
+				maxAttempts: row.max_attempts,
+				availableAt: Number(row.available_at),
+				leaseUntil: row.lease_until === null ? null : Number(row.lease_until),
+				error: row.error,
+			}
+		);
+	}
 	async list(status?: JobStatus, limit = 100): Promise<readonly Job[]> {
 		if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
 			throw new Error("Job limit must be between 1 and 1000.");
@@ -184,14 +271,14 @@ export class JobStore {
 		const row = (
 			await this.client.query<Row>(
 				`update telos_jobs set status='pending', attempts=0, error=null,
-   available_at=$2, updated_at=$2, lease_token=null, lease_until=null where id=$1 and status='failed' returning *`,
+   available_at=$2, updated_at=$2, lease_token=null, lease_until=null where id=$1 and status='failed' and operation not like 'telos.email.%' returning *`,
 				[id, this.now()],
 			)
 		).rows[0];
 		if (!row)
 			throw new ApiError(
 				"conflict",
-				"Only an existing failed job can be retried.",
+				"Only an existing failed command job can be retried. Inspect email with telos mail inspect.",
 			);
 		return jobOf(row);
 	}
@@ -205,9 +292,14 @@ export class JobStore {
 		return rows.rows.length;
 	}
 	async reset(): Promise<void> {
-		await this.client.exec("truncate telos_jobs");
+		await this.client.exec(
+			"truncate telos_jobs, telos_schedule_occurrences, telos_schedules",
+		);
+		this.schedules.reset();
 	}
-	private async claim(ignoreDelay: boolean): Promise<Row | undefined> {
+	private async claim(
+		ignoreDelay: boolean,
+	): Promise<{ row: Row; queueDelayMs: number } | undefined> {
 		const now = this.now();
 		// A worker that repeatedly crashes must eventually exhaust the retry budget too.
 		await this.client.query(
@@ -219,21 +311,47 @@ export class JobStore {
 		return this.client.transaction(async (tx) => {
 			const row = (
 				await tx.query<Row>(
-					`select * from telos_jobs where attempts < max_attempts and
-    ((status='pending' and (available_at <= $1 or $2)) or (status='running' and lease_until <= $1))
-    and ($3::text[] is null or operation = any($3::text[]))
-    order by available_at, id for update skip locked limit 1`,
-					[now, ignoreDelay, this.only ? [...this.only()] : null],
+					`select j.* from telos_jobs j where j.attempts < j.max_attempts and
+    ((j.status='pending' and (j.available_at <= $1 or $2)) or (j.status='running' and j.lease_until <= $1))
+    and ($3::text[] is null or j.operation = any($3::text[]))
+    and (j.schedule_id is null or j.status='running' or not ${scheduleBlocked})
+    order by j.available_at, j.id for update of j skip locked limit 1`,
+					[
+						now,
+						ignoreDelay,
+						this.only ? [...this.only(), ...Object.keys(this.internal)] : null,
+					],
 				)
 			).rows[0];
 			if (!row) return undefined;
-			return (
+			if (row.schedule_id && row.status === "pending") {
+				// Backfill can insert an earlier occurrence after the first select.
+				await tx.query(
+					"select id from telos_schedules where id=$1 for update",
+					[row.schedule_id],
+				);
+				const { rows } = await tx.query<{ blocked: boolean }>(
+					`select ${scheduleBlocked} as blocked from telos_jobs j where j.id=$1`,
+					[row.id],
+				);
+				if (rows[0]?.blocked) return undefined;
+			}
+			const claimedAt = this.now();
+			const claimed = (
 				await tx.query<Row>(
 					`update telos_jobs set status='running', attempts=attempts+1,
     lease_until=$2, lease_token=$3, updated_at=$4 where id=$1 returning *`,
-					[row.id, now + LEASE_MS, randomUUID(), now],
+					[row.id, claimedAt + LEASE_MS, randomUUID(), claimedAt],
 				)
 			).rows[0];
+			const eligibleAt =
+				row.status === "running" ? row.lease_until : row.available_at;
+			return (
+				claimed && {
+					row: claimed,
+					queueDelayMs: Math.max(0, claimedAt - Number(eligibleAt)),
+				}
+			);
 		});
 	}
 	/** Process ready jobs. Tests may include delayed retries explicitly, without sleeping. */
@@ -242,11 +360,13 @@ export class JobStore {
 			maxJobs?: number;
 			includeDelayed?: boolean;
 			budgetMs?: number;
+			tickSchedules?: boolean;
 		} = {},
 	): Promise<number> {
 		const max = options.maxJobs ?? 100;
 		if (!Number.isInteger(max) || max < 1 || max > 10000)
 			throw new Error("maxJobs must be between 1 and 10000.");
+		if (options.tickSchedules !== false) await this.schedules.tick();
 		await this.relay?.();
 		const started = Date.now();
 		let count = 0;
@@ -254,14 +374,15 @@ export class JobStore {
 			count < max &&
 			Date.now() - started < (options.budgetMs ?? Number.POSITIVE_INFINITY)
 		) {
-			const row = await this.claim(options.includeDelayed ?? false);
-			if (!row) break;
+			const claim = await this.claim(options.includeDelayed ?? false);
+			if (!claim) break;
 			count++;
-			await this.run(row);
+			await this.run(claim.row, claim.queueDelayMs);
 		}
 		return count;
 	}
-	private async run(row: Row): Promise<void> {
+	private async run(row: Row, queueDelayMs: number): Promise<void> {
+		recordQueueDelay("job", row.operation, queueDelayMs);
 		const heartbeat = setInterval(() => {
 			void this.client
 				.query(
@@ -274,34 +395,53 @@ export class JobStore {
 		}, LEASE_MS / 3);
 		heartbeat.unref();
 		try {
-			const result = await jobContext.run(
-				{ id: row.id, operation: row.operation, attempt: row.attempts },
-				() =>
-					captureInvocation(async () => {
-						let contract: ApiContract;
-						try {
-							contract = endpointContract(row.operation);
-						} catch {
-							throw new ApiError(
-								"contract_changed",
-								"Operation no longer exists; inspect this job before resubmitting.",
-								{ status: 409 },
-							);
-						}
-						if (
-							!contract.background ||
-							jobFingerprintOf(contract) !== row.fingerprint
-						)
-							throw new ApiError(
-								"contract_changed",
-								"Operation contract changed; inspect this job before resubmitting.",
-								{ status: 409 },
-							);
-						return executeJob(
-							contract,
-							contract.request ? row.input : undefined,
-						);
-					}),
+			const result = await continueTrace(row.traceparent, () =>
+				runtimeSpan(
+					"job.attempt",
+					row.operation,
+					() =>
+						jobContext.run(
+							{
+								id: row.id,
+								operation: row.operation,
+								attempt: row.attempts,
+								...scheduleMetadata(row),
+							},
+							() =>
+								captureInvocation(async () => {
+									const internal = Object.hasOwn(this.internal, row.operation)
+										? this.internal[row.operation]
+										: undefined;
+									if (internal?.fingerprint === row.fingerprint)
+										return internal.run(row.id, row.attempts, row.max_attempts);
+									let contract: ApiContract;
+									try {
+										contract = endpointContract(row.operation);
+									} catch {
+										throw new ApiError(
+											"contract_changed",
+											"Operation no longer exists; inspect this job before resubmitting.",
+											{ status: 409 },
+										);
+									}
+									if (
+										!contract.background ||
+										jobFingerprintOf(contract) !== row.fingerprint
+									)
+										throw new ApiError(
+											"contract_changed",
+											"Operation contract changed; inspect this job before resubmitting.",
+											{ status: 409 },
+										);
+									return executeJob(
+										contract,
+										contract.request ? row.input : undefined,
+									);
+								}),
+						),
+					{ jobId: row.id, attempt: row.attempts, queueDelayMs },
+					(r) => (r.ok ? "ok" : r.kind),
+				),
 			);
 			const retry =
 				!result.ok &&
@@ -334,27 +474,45 @@ export class JobStore {
 			clearInterval(heartbeat);
 		}
 	}
-	/** Serial polling worker; stop waits for active execution before databases close. */
+	/** Poll schedules independently so a long command does not pause the schedule clock. */
 	start(): () => Promise<void> {
-		let stopped = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let active: Promise<unknown> = Promise.resolve();
-		const poll = () => {
-			if (stopped) return;
-			active = this.drain({ maxJobs: 10 })
-				.catch((error) => logger.error({ err: error }, "job worker failed"))
-				.finally(() => {
-					if (!stopped) {
-						timer = setTimeout(poll, 250);
-						timer.unref();
-					}
-				});
+		const startPolling = (
+			work: () => Promise<unknown>,
+			message: string,
+			delay: number,
+		) => {
+			let stopped = false;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let active: Promise<unknown>;
+			const poll = () => {
+				active = work()
+					.catch((error) => logger.error({ err: error }, message))
+					.finally(() => {
+						if (!stopped) {
+							timer = setTimeout(poll, delay);
+							timer.unref();
+						}
+					});
+			};
+			poll();
+			return async () => {
+				stopped = true;
+				if (timer) clearTimeout(timer);
+				await active;
+			};
 		};
-		poll();
+		const stopSchedules = startPolling(
+			() => this.schedules.tick(),
+			"schedule tick failed",
+			1000,
+		);
+		const stopJobs = startPolling(
+			() => this.drain({ maxJobs: 10, tickSchedules: false }),
+			"job worker failed",
+			250,
+		);
 		return async () => {
-			stopped = true;
-			if (timer) clearTimeout(timer);
-			await active;
+			await Promise.all([stopSchedules(), stopJobs()]);
 		};
 	}
 }

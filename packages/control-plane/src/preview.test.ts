@@ -187,7 +187,7 @@ describe("stage scopes", () => {
 				name,
 			});
 		expect(() => stageConfig(config, "prod")).toThrow(
-			/No environment "prod". Declared: local, dev. Previews: pr-<name> of dev, or telos preview create <name> --from <environment>./u,
+			/No environment "prod". Declared: local, dev. Previews: pr-<name> of dev./u,
 		);
 	});
 

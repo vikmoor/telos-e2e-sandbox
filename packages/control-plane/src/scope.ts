@@ -247,7 +247,7 @@ export function scopeFor(
 		if (!entry) {
 			const bases = previewBases(config);
 			const previews = bases.length
-				? ` Previews: ${bases.map((base) => `${config.environments[base]?.previews?.prefix ?? PREVIEW_DEFAULTS.prefix}<name> of ${base}`).join(", ")}, or telos preview create <name> --from <environment>.`
+				? ` Previews: ${bases.map((base) => `${config.environments[base]?.previews?.prefix ?? PREVIEW_DEFAULTS.prefix}<name> of ${base}`).join(", ")}.`
 				: "";
 			throw new Error(
 				`No environment "${target.name}". Declared: ${Object.keys(config.environments).join(", ") || "none"}.${previews}`,

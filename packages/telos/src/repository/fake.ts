@@ -10,11 +10,19 @@ export type FakeStore<T extends PgTable, E> = {
 	seed(...rows: RowOf<T>[]): void;
 };
 
-export type FakeOptions<T extends PgTable, E, M extends object> = {
+export type FakeOptions<
+	T extends PgTable,
+	E,
+	M extends object,
+	K extends string,
+	Id extends keyof RowOf<T>,
+> = {
 	/** Fill in what the database would default: ids, timestamps. Must produce a complete row. */
 	readonly defaults: (values: InsertOf<T>) => RowOf<T>;
 	/** Implementations of the repository's hand-written methods over the in-memory store. */
-	readonly methods: (store: FakeStore<T, E>) => M;
+	readonly methods: (
+		store: FakeStore<T, E> & RepositoryVerbs<T, E, K, Id>,
+	) => M;
 };
 
 type Internal = {
@@ -36,7 +44,7 @@ export function createFakeRepository<
 	Id extends keyof RowOf<T>,
 >(
 	internal: Internal,
-	options: FakeOptions<T, E, M>,
+	options: FakeOptions<T, E, M, K, Id>,
 ): RepositoryVerbs<T, E, K, Id> & M {
 	const rows = new Map<unknown, RowOf<T>>();
 	const fromRow = internal.fromRow as (row: RowOf<T>) => E;
@@ -121,7 +129,7 @@ export function createFakeRepository<
 			}),
 		delete: async (id) => rows.delete(id),
 	};
-	return { ...verbs, ...options.methods(store) };
+	return { ...verbs, ...options.methods({ ...store, ...verbs }) };
 }
 
 class ConstraintViolation extends Error {

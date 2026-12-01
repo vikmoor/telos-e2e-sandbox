@@ -459,7 +459,7 @@ describe("destroyResource", () => {
 				runner,
 			}),
 		).rejects.toThrow(
-			/Removing database Shop in dev failed[\s\S]*Delete it again/u,
+			/Removing database Shop in dev failed[\s\S]*Retry deletion/u,
 		);
 		await destroyResource({ ...options, target: dev, name: "Shop", runner });
 		expect(await options.host.records.listResources("shop")).toEqual([]);
@@ -514,7 +514,7 @@ describe("resolveDatabases", () => {
 			},
 		]);
 		expect(unboundMessage("dev", unbound)).toContain(
-			"telos resource create database TelosJobs --env dev",
+			"Create it in Telos Console.",
 		);
 	});
 
@@ -1673,7 +1673,7 @@ describe("an instance's lineage", () => {
 				runner,
 			}),
 		).rejects.toThrow(
-			"database Shop in qa was forked from prod, and where an instance's data came from cannot change. To fork it from staging, delete it (telos resource destroy database Shop --env qa) and create it again.",
+			"database Shop in qa was forked from prod, and where an instance's data came from cannot change. To fork it from staging, delete and recreate it in Telos Console.",
 		);
 		await expect(
 			provisionResource({

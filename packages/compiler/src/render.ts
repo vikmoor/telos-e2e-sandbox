@@ -172,11 +172,27 @@ export function renderRuntimeEntry(
 ): string {
 	const held = (entry: { readonly module?: string }) =>
 		!runtime || !entry.module || runtime.modules.includes(entry.module);
+	// The primary runtime serves operator APIs. Other runtimes only need their
+	// own databases and the event databases backing their local subscriptions.
+	const operator = !runtime || runtime.name === whole.runtimes[0]?.name;
+	const subscribedTopics = new Set(
+		whole.subscriptions?.filter(held).map(({ topic }) => topic),
+	);
+	const subscriptionDatabases = new Set(
+		whole.topics
+			?.filter(({ name }) => subscribedTopics.has(name))
+			.map(({ database }) => database),
+	);
 	const manifest = {
 		...whole,
 		databases: whole.databases.filter(held),
 		ports: whole.ports.filter(held),
 		secrets: whole.secrets.filter(held),
+		buckets: (whole.buckets ?? []).filter(held),
+		caches: (whole.caches ?? []).filter(held),
+		rateLimits: (whole.rateLimits ?? []).filter(held),
+		locks: (whole.locks ?? []).filter(held),
+		mailers: (whole.mailers ?? []).filter(held),
 	};
 	const lines = [
 		HEADER,
@@ -192,18 +208,91 @@ export function renderRuntimeEntry(
 			`import { ${port.exportName} as port_${identifier(port.name)} } from ${JSON.stringify(importPath(entryDirectory, root, port.file))};`,
 		);
 	}
+	if (manifest.hasFileCollections) {
+		lines.push(
+			`import { fileHttp, storageFromEnvironment } from "telos/internal/files";`,
+		);
+		lines.push(
+			`import { fileCollections } from ${JSON.stringify(importPath(entryDirectory, root, ".telos/gen/~telos/files.ts"))};`,
+		);
+		lines.push(`const fileStorage = await storageFromEnvironment();`);
+		lines.push(
+			`if (!fileStorage) throw new Error("Missing file collection storage binding.");`,
+		);
+	}
+	for (const mailer of manifest.mailers) {
+		lines.push(
+			`import { ${mailer.exportName} as mailer_${identifier(mailer.name)} } from ${JSON.stringify(importPath(entryDirectory, root, mailer.file))};`,
+		);
+	}
 	const hostManifest = {
 		app: { name: manifest.app.name },
-		databases: manifest.databases.map((database) => ({
-			name: database.name,
-			migrations: database.migrations,
-		})),
+		runtime: runtime?.name ?? whole.runtimes[0]?.name ?? "application",
+		...(manifest.schedules?.length ? { schedules: manifest.schedules } : {}),
+		databases: whole.databases
+			.filter(
+				(database) =>
+					held(database) ||
+					(database.events &&
+						(operator || subscriptionDatabases.has(database.name))),
+			)
+			.map((database) => ({
+				name: database.name,
+				migrations: database.migrations,
+				...(database.auditLogs ? { auditLogs: database.auditLogs } : {}),
+				...(database.events ? { events: true as const } : {}),
+			})),
+		...(manifest.rateLimits.length
+			? {
+					rateLimits: manifest.rateLimits.map(({ name, module }) => ({
+						name,
+						module,
+					})),
+				}
+			: {}),
+		...(manifest.locks.length
+			? { locks: manifest.locks.map(({ name, module }) => ({ name, module })) }
+			: {}),
 		ports: manifest.ports.map((port) => ({
 			name: port.name,
 			file: port.file,
 			exportName: port.exportName,
 		})),
+		...(manifest.mailers.length
+			? {
+					mailers: manifest.mailers.map(({ name, file, exportName }) => ({
+						name,
+						file,
+						exportName,
+					})),
+				}
+			: {}),
 		secrets: manifest.secrets.map((secret) => ({ name: secret.name })),
+		...(whole.topics?.length
+			? {
+					topics: whole.topics.map(
+						({ name, database, payload, retentionDays }) => ({
+							name,
+							database,
+							payload,
+							retentionDays,
+						}),
+					),
+				}
+			: {}),
+		...(whole.subscriptions?.length
+			? {
+					subscriptions: whole.subscriptions.map(
+						({ name, topic, maxAttempts }) => ({ name, topic, maxAttempts }),
+					),
+				}
+			: {}),
+		...(manifest.buckets.length
+			? { buckets: manifest.buckets.map(({ name }) => ({ name })) }
+			: {}),
+		...(manifest.caches.length
+			? { caches: manifest.caches.map(({ name }) => ({ name })) }
+			: {}),
 	};
 	const generated = importPath(entryDirectory, root, ".telos/gen/~telos");
 	lines.push(
@@ -211,9 +300,21 @@ export function renderRuntimeEntry(
 		`const manifest = ${JSON.stringify(hostManifest)} as const;`,
 		"",
 		"export const app = await startDeployed({",
+		...(operator &&
+		(whole.mailers?.length || whole.apis.some((api) => api.background))
+			? ["\tjobsOperator: true,"]
+			: []),
 		"\tmanifest,",
+		...(manifest.hasFileCollections
+			? ["\tfileHttp: fileHttp(fileStorage, fileCollections),"]
+			: []),
 		"\tmodules: {",
 		`\t\tdatabases: { ${manifest.databases.map((database) => `${JSON.stringify(database.name)}: database_${identifier(database.name)}`).join(", ")} },`,
+		...(manifest.mailers.length
+			? [
+					`\t\tmailers: { ${manifest.mailers.map((mailer) => `${JSON.stringify(mailer.name)}: mailer_${identifier(mailer.name)}`).join(", ")} },`,
+				]
+			: []),
 		`\t\tports: { ${manifest.ports.map((port) => `${JSON.stringify(port.name)}: port_${identifier(port.name)}`).join(", ")} },`,
 		`\t\tserver: () => import(${JSON.stringify(runtime ? `./${runtime.name}.server.ts` : `${generated}/server.ts`)}),`,
 		`\t\thttp: () => import(${JSON.stringify(runtime ? `./${runtime.name}.http.ts` : `${generated}/http.ts`)}),`,
@@ -243,6 +344,7 @@ export function renderServer(
 		);
 	}
 	lines.push("}", "registerEndpoints();");
+	lines.push(...renderSubscriptionLoaders(manifest, genDirectory, root));
 	return `${lines.join("\n")}\n`;
 }
 
@@ -282,7 +384,31 @@ export function renderRuntimeServer(
 			);
 	}
 	lines.push("}", "registerEndpoints();");
+	lines.push(...renderSubscriptionLoaders(manifest, directory, root, runtime));
 	return `${lines.join("\n")}\n`;
+}
+
+function renderSubscriptionLoaders(
+	manifest: ApplicationManifest,
+	directory: string,
+	root: string,
+	runtime?: RuntimeManifest,
+): string[] {
+	const subscriptions =
+		manifest.subscriptions?.filter(
+			(sub) => !runtime || runtime.modules.includes(sub.module),
+		) ?? [];
+	if (!subscriptions.length) return [];
+	return [
+		"export async function loadSubscriptions() {",
+		"  return {",
+		...subscriptions.map(
+			(sub) =>
+				`    [${JSON.stringify(sub.name)}]: (await import(${JSON.stringify(importPath(directory, root, sub.file))})).${sub.exportName},`,
+		),
+		"  };",
+		"}",
+	];
 }
 
 export function renderHttp(
@@ -331,6 +457,20 @@ export function generatedModules(
 	const directory = join(root, ".telos", "gen");
 	const telosDirectory = join(directory, "~telos");
 	return {
+		...(manifest.hasFileCollections
+			? {
+					[join(telosDirectory, "files.ts")]: manifest.fileCollections
+						? [
+								HEADER,
+								...manifest.fileCollections.map(
+									(entry, index) =>
+										`import { ${entry.exportName} as collection${index} } from ${JSON.stringify(importPath(telosDirectory, root, entry.file))};`,
+								),
+								`export const fileCollections = [${manifest.fileCollections.map((_, index) => `collection${index}`).join(", ")}] as const;`,
+							].join("\n")
+						: `${HEADER}\nimport definition from ${JSON.stringify(importPath(telosDirectory, root, manifest.app.file))};\nexport const fileCollections = definition.fileCollections;\n`,
+				}
+			: {}),
 		[join(telosDirectory, "clients.ts")]: renderClients(
 			manifest,
 			telosDirectory,

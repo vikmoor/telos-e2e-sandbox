@@ -6,7 +6,7 @@ export type PortCall<T extends object, K extends keyof T = keyof T> = {
 
 /**
  * A generic, zero-boilerplate recording test double for any Telos port interface.
- * Pass `recorder.port` into `useTestApp({ ports: { MyPort: recorder.port } })`
+ * Pass `recorder.port` into `useTestApp({ overrides: [provide(myPort, recorder.port)] })`
  * to assert outgoing port calls without writing a custom fake adapter class first.
  */
 export type RecordingPort<T extends object> = {

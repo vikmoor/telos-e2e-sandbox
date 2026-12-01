@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { api } from "../api/index.ts";
+import { query } from "../api/index.ts";
 import { bindResource, resetResources } from "../internal/runtime/index.ts";
 import { fail, ok } from "../support/index.ts";
 import { stableJson } from "./idempotency.ts";
@@ -109,7 +109,7 @@ it("supports null results and rolls back non-JSON results", async () => {
 it("rejects queries, missing opt-in, and nested idempotent boundaries before effects", async () => {
 	const body = vi.fn(change);
 	await expect(
-		api({ mode: "query" }, () => db.unitOfWork(options(), body))(),
+		query({}, () => db.unitOfWork(options(), body))(),
 	).rejects.toThrow(/Query/);
 	await expect(
 		db.unitOfWork(() => db.unitOfWork(options(), body)),

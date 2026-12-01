@@ -6,19 +6,22 @@
 		".": "./src/index.ts",
 		"./host": "./src/host.ts",
 		"./github": "./src/github.ts",
-		"./clients": "./src/clients.ts"
+		"./clients": "./src/clients.ts",
+		"./web-tenants": "./src/web-tenants.ts"
 	},
 	"scripts": {
 		"check": "tsc -p tsconfig.json --noEmit",
 		"test": "vitest run --passWithNoTests"
 	},
 	"dependencies": {
+		"@aws-sdk/client-dynamodb": "^3.900.0",
 		"@aws-sdk/client-iam": "^3.900.0",
 		"@aws-sdk/client-kms": "^3.900.0",
 		"@aws-sdk/client-lambda": "^3.900.0",
-		"@aws-sdk/client-s3": "^3.900.0",
+		"@aws-sdk/client-s3": "^3.1181.0",
 		"@aws-sdk/client-sts": "^3.900.0",
 		"@aws-sdk/credential-providers": "^3.900.0",
+		"@aws-sdk/s3-request-presigner": "^3.1181.0",
 		"@pulumi/aws": "^7.46.0",
 		"@pulumi/pulumi": "^3.262.0",
 		"@pulumi/random": "^4.18.0",

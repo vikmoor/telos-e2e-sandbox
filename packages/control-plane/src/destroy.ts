@@ -14,6 +14,7 @@ import {
 	type ProviderSpec,
 	previewExists,
 	type ResourceRecord,
+	receiptResources,
 	removedWithOwner,
 	removePreviewAdvice,
 	type StageShape,
@@ -110,7 +111,7 @@ type DestroyStageOptions = {
 	readonly root: string;
 	readonly stage: string;
 	readonly log?: (message: string) => void;
-	/** Use this config instead of the root's telos.config.ts. */
+	/** Supply explicit configuration for a programmatic removal. */
 	readonly config?: TelosConfig;
 	/**
 	 * The target as resolved before it got here (a console run's, from its
@@ -219,7 +220,7 @@ async function prepareRemoval(options: DestroyStageOptions, log: Log) {
 			throw new Error(
 				`Environment "${options.stage}" is the base of preview(s) ${live.join(", ")}. Remove those first: ${
 					route === "cli"
-						? "telos destroy --env <name> --yes for each, or telos preview reap once expired"
+						? "remove each through the programmatic deployment API"
 						: route === "console"
 							? "close their pull requests, or remove each on its page in Telos Console (Remove preview)"
 							: "remove each preview"
@@ -291,16 +292,17 @@ async function tearDown(
 				target,
 				attempt,
 				at: prepared.began,
-				instances: (receipt?.databases ?? []).flatMap(({ instance }) =>
-					instance && isTarget(instance.owner)
-						? [
-								{
-									kind: instance.kind,
-									name: instance.name,
-									owner: instance.owner,
-								},
-							]
-						: [],
+				instances: (receipt ? receiptResources(receipt) : []).flatMap(
+					({ instance }) =>
+						instance && isTarget(instance.owner)
+							? [
+									{
+										kind: instance.kind,
+										name: instance.name,
+										owner: instance.owner,
+									},
+								]
+							: [],
 				),
 				removal: true,
 			};
@@ -382,7 +384,7 @@ async function tearDown(
 	for (const instance of prepared.owned) {
 		if (!removedWithOwner(instance)) {
 			log(
-				`kept ${instance.kind} ${instance.name}: a resource of its own, removed with telos resource destroy`,
+				`kept ${instance.kind} ${instance.name}: a resource of its own, removed separately in Telos Console`,
 			);
 			continue;
 		}

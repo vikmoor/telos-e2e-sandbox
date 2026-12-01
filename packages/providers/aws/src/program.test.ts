@@ -4,7 +4,14 @@ import { join } from "node:path";
 import * as awsSdk from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { realizeDatabases, realizeRuntime, realizeWebApp } from "./program.ts";
+import { realizeFileStorage } from "./files.ts";
+import {
+	bucketStatements,
+	realizeBuckets,
+	realizeDatabases,
+	realizeRuntime,
+	realizeWebApp,
+} from "./program.ts";
 
 type Recorded = {
 	readonly type: string;
@@ -20,10 +27,15 @@ pulumi.runtime.setMocks({
 			id: `${args.name}-id`,
 			state: {
 				...args.inputs,
-				arn: `arn:aws:mock:${args.name}`,
-				name: args.name,
+				arn:
+					args.type === "aws:scheduler/scheduleGroup:ScheduleGroup"
+						? `arn:aws:scheduler:us-east-1:123456789012:schedule-group/${String(args.inputs.name ?? args.name)}`
+						: `arn:aws:mock:${args.name}`,
+				name: args.inputs.name ?? args.name,
+				url: `https://sqs.us-east-1.amazonaws.com/123456789012/${args.name}`,
 				functionUrl: "https://abc123.lambda-url.us-east-1.on.aws/",
 				domainName: "d111.cloudfront.net",
+				bucket: args.inputs.bucket ?? args.name,
 				bucketRegionalDomainName: "bucket.s3.us-east-1.amazonaws.com",
 				address: "db.example.rds.amazonaws.com",
 				port: 5432,
@@ -31,7 +43,12 @@ pulumi.runtime.setMocks({
 			},
 		};
 	},
-	call: (args) => args.inputs,
+	call: (args) => {
+		if (args.token.includes("getCallerIdentity"))
+			return { accountId: "123456789012" };
+		if (args.token.includes("getPartition")) return { partition: "aws" };
+		return args.inputs;
+	},
 });
 
 let scratch: string;
@@ -178,14 +195,23 @@ describe("aws realizers", () => {
 				behavior.targetOriginId,
 			]),
 		).toEqual([["/api/*", "api"]]);
+		expect(cdn?.inputs.customErrorResponses).toEqual([]);
+		const defaultBehavior = cdn?.inputs.defaultCacheBehavior as {
+			functionAssociations?: { eventType: string }[];
+		};
+		expect(defaultBehavior.functionAssociations).toHaveLength(1);
+		expect(defaultBehavior.functionAssociations?.[0]?.eventType).toBe(
+			"viewer-request",
+		);
+		const cfFunctions = ofType("aws:cloudfront/function:Function");
 		expect(
-			(cdn?.inputs.customErrorResponses as { errorCode: number }[]).map(
-				(response) => response.errorCode,
+			cfFunctions.some((fn) => String(fn.inputs.code).includes('"/api"')),
+		).toBe(true);
+		expect(
+			cfFunctions.some((fn) =>
+				String(fn.inputs.code).includes('"/index.html"'),
 			),
-		).toEqual([403, 404]);
-		expect(
-			ofType("aws:cloudfront/function:Function")[0]?.inputs.code,
-		).toContain('"/api"');
+		).toBe(true);
 		expect(await value(webApp.url)).toBe("https://d111.cloudfront.net");
 	});
 });
@@ -247,10 +273,20 @@ it("provisions an IAM-scoped background worker schedule and exposes its operator
 			memoryMb: 512,
 			dependsOn: [],
 			background: true,
+			scheduleEnvironment: "production",
 		},
 	);
 	expect(await value(runtime.functionName)).toBe("jobs-test-worker");
 	await settle();
+	const fn = resources.find((r) => r.name === "jobs-test-worker");
+	const environment = fn?.inputs.environment as {
+		value: { variables: Record<string, string> };
+	};
+	expect(
+		JSON.parse(environment.value.variables.TELOS_BINDINGS ?? "{}"),
+	).toMatchObject({
+		scheduleEnvironment: "production",
+	});
 	expect(
 		resources.find((r) => r.name === "jobs-test-worker-jobs")?.inputs
 			.scheduleExpression,
@@ -334,4 +370,291 @@ it("keeps a single runtime's resource names and gives it no peers", async () => 
 	expect(resources.some((r) => r.name === "solo-dev-lambda-policy")).toBe(
 		false,
 	);
+});
+
+it("combines event infrastructure and both kinds of private storage in one runtime", async () => {
+	const consoleScope = { prefix: "console-prod", provider: scope().provider };
+	const files = realizeFileStorage(consoleScope, []);
+	const runtime = realizeRuntime(consoleScope, {
+		name: "application",
+		lambdaDirectory: join(scratch, "lambda"),
+		secrets: { ConsoleSessionKey: "private-key" },
+		databases: {},
+		memoryMb: 1024,
+		timeoutSeconds: 120,
+		dependsOn: files.resources,
+		buckets: realizeBuckets(consoleScope, "us-east-1", [{ name: "Archive" }]),
+		fileBucket: files.bucket,
+		fileIam: files.iam,
+		schedule: {
+			expression: "rate(1 hour)",
+			path: "/internal/reconcile",
+			secret: "ConsoleSessionKey",
+		},
+		eventQueue: {
+			path: "/internal/events",
+			secret: "ConsoleSessionKey",
+			scheduler: true,
+			codebuildProjectPrefix: "telos-executor-",
+		},
+	});
+	await settle();
+
+	const queue = resources.find(
+		(r) =>
+			r.type === "aws:sqs/queue:Queue" &&
+			r.name === "console-prod-application-reconcile",
+	);
+	const dlq = resources.find(
+		(r) =>
+			r.type === "aws:sqs/queue:Queue" &&
+			r.name === "console-prod-application-reconcile-dlq",
+	);
+	expect(queue?.inputs.visibilityTimeoutSeconds).toBe(300);
+	expect(dlq).toBeDefined();
+	expect(JSON.parse(String(queue?.inputs.redrivePolicy))).toEqual({
+		deadLetterTargetArn: "arn:aws:mock:console-prod-application-reconcile-dlq",
+		maxReceiveCount: 5,
+	});
+
+	const esm = resources.find(
+		(r) =>
+			r.type === "aws:lambda/eventSourceMapping:EventSourceMapping" &&
+			r.name === "console-prod-application-reconcile-trigger",
+	);
+	expect(esm?.inputs).toMatchObject({
+		eventSourceArn: "arn:aws:mock:console-prod-application-reconcile",
+		batchSize: 10,
+		maximumBatchingWindowInSeconds: 1,
+		functionResponseTypes: ["ReportBatchItemFailures"],
+		scalingConfig: { maximumConcurrency: 10 },
+	});
+
+	const group = resources.find(
+		(r) =>
+			r.type === "aws:scheduler/scheduleGroup:ScheduleGroup" &&
+			r.name === "console-prod-application-schedules",
+	);
+	expect(group?.inputs.name).toBe("console-prod-application-reconcile");
+
+	const codebuildRule = resources.find(
+		(r) =>
+			r.type === "aws:cloudwatch/eventRule:EventRule" &&
+			r.name === "console-prod-application-codebuild",
+	);
+	expect(JSON.parse(String(codebuildRule?.inputs.eventPattern))).toEqual({
+		source: ["aws.codebuild"],
+		"detail-type": ["CodeBuild Build State Change"],
+		detail: {
+			"build-status": ["SUCCEEDED", "FAILED", "FAULT", "STOPPED", "TIMED_OUT"],
+			"project-name": [{ prefix: "telos-executor-" }],
+		},
+	});
+	const bus = resources.find(
+		(r) =>
+			r.type === "aws:cloudwatch/eventBus:EventBus" &&
+			r.name === "console-prod-application-events",
+	);
+	expect(bus).toBeDefined();
+
+	const queuePolicy = resources.find(
+		(r) =>
+			r.type === "aws:sqs/queuePolicy:QueuePolicy" &&
+			r.name === "console-prod-application-reconcile-policy",
+	);
+	expect(
+		JSON.parse(String(queuePolicy?.inputs.policy)).Statement[0],
+	).toMatchObject({
+		Principal: { Service: "events.amazonaws.com" },
+		Action: "sqs:SendMessage",
+		Condition: {
+			ArnEquals: {
+				"aws:SourceArn": [
+					"arn:aws:mock:console-prod-application-codebuild",
+					"arn:aws:mock:console-prod-application-codebuild-bus",
+				],
+			},
+		},
+	});
+
+	const lambdaPolicy = resources.find(
+		(r) =>
+			r.type === "aws:iam/rolePolicy:RolePolicy" &&
+			r.name === "console-prod-lambda-policy",
+	);
+	const statements = JSON.parse(String(lambdaPolicy?.inputs.policy))
+		.Statement as {
+		Sid: string;
+		Action: string[];
+		Resource: unknown;
+	}[];
+	expect(statements.flatMap(({ Sid }) => (Sid ? [Sid] : []))).toEqual([
+		"ReconcileQueueAccess",
+		"ReconcileOneTimeSchedules",
+		"PassReconcileSchedulerRole",
+		"ManageCodeBuildEventBusPermissions",
+	]);
+	expect(
+		statements.find((s) => s.Sid === "ReconcileOneTimeSchedules")?.Resource,
+	).toEqual([
+		"arn:aws:scheduler:us-east-1:123456789012:schedule-group/console-prod-application-reconcile",
+		"arn:aws:scheduler:us-east-1:123456789012:schedule/console-prod-application-reconcile/*",
+	]);
+
+	expect(statements).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+				Resource: "arn:aws:mock:console-prod-files/*",
+			}),
+			expect.objectContaining({
+				Resource: ["arn:aws:s3:::console-prod-bucket-archive/*"],
+			}),
+		]),
+	);
+	const fn = resources.find(
+		(r) =>
+			r.type === "aws:lambda/function:Function" &&
+			r.name === "console-prod-application",
+	);
+	const vars = (
+		fn?.inputs.environment as { value: { variables: Record<string, string> } }
+	).value.variables;
+	expect(vars).toMatchObject({
+		TELOS_FILE_BUCKET: "console-prod-files-id",
+		TELOS_RECONCILE_QUEUE_URL:
+			"https://sqs.us-east-1.amazonaws.com/123456789012/console-prod-application-reconcile",
+		TELOS_RECONCILE_QUEUE_ARN:
+			"arn:aws:mock:console-prod-application-reconcile",
+		TELOS_RECONCILE_SCHEDULE_GROUP: "console-prod-application-reconcile",
+		TELOS_RECONCILE_SCHEDULER_ROLE_ARN:
+			"arn:aws:mock:console-prod-application-scheduler-role",
+		TELOS_CODEBUILD_EVENT_BUS_ARN:
+			"arn:aws:mock:console-prod-application-events",
+		TELOS_CODEBUILD_EVENT_BUS_NAME: "console-prod-application-events",
+	});
+	expect(runtime.details?.reconcileQueueUrl).toBeDefined();
+	expect(runtime.details?.codebuildEventBusArn).toBeDefined();
+
+	const hourlyRule = resources.find(
+		(r) =>
+			r.type === "aws:cloudwatch/eventRule:EventRule" &&
+			r.name === "console-prod-application-schedule",
+	);
+	expect(hourlyRule?.inputs.scheduleExpression).toBe("rate(1 hour)");
+});
+
+it("provisions a private project bucket and puts only bound bucket permissions on Lambda", async () => {
+	const buckets = realizeBuckets(scope(), "us-east-1", [
+		{ name: "Attachments" },
+	]);
+	const binding = buckets.Attachments;
+	if (!binding) throw new Error("Missing S3 binding.");
+	expect(await value(binding)).toEqual({
+		kind: "s3",
+		bucket: "shop-prod-bucket-attachments",
+		region: "us-east-1",
+		accountId: "123456789012",
+	});
+	const bucket = resources.find(
+		({ name }) => name === "shop-prod-bucket-attachments",
+	);
+	expect(bucket?.inputs).toMatchObject({ forceDestroy: false });
+	const privateAccess = resources.find(
+		({ name }) => name === "shop-prod-bucket-attachments-private",
+	);
+	expect(privateAccess?.inputs).toMatchObject({
+		blockPublicAcls: true,
+		blockPublicPolicy: true,
+		ignorePublicAcls: true,
+		restrictPublicBuckets: true,
+	});
+	const runtime = realizeRuntime(
+		{ ...scope(), prefix: "shop-data" },
+		{
+			name: "application",
+			lambdaDirectory: join(scratch, "lambda"),
+			secrets: {},
+			databases: {},
+			buckets,
+			caches: {
+				Sessions: pulumi.secret({
+					kind: "upstash",
+					url: "https://cache.upstash.io",
+					token: "runtime-token",
+				} as const),
+			},
+			memoryMb: 512,
+			dependsOn: [],
+		},
+	);
+	await value(runtime.url);
+	const role = resources.find(({ name }) => name === "shop-data-lambda-policy");
+	expect(JSON.parse(String(role?.inputs.policy))).toMatchObject({
+		Statement: [
+			{
+				Action: "s3:ListBucket",
+				Resource: ["arn:aws:s3:::shop-prod-bucket-attachments"],
+			},
+			{
+				Action: [
+					"s3:GetObject",
+					"s3:PutObject",
+					"s3:DeleteObject",
+					"s3:AbortMultipartUpload",
+				],
+				Resource: ["arn:aws:s3:::shop-prod-bucket-attachments/*"],
+			},
+		],
+	});
+	const fn = resources.find(({ name }) => name === "shop-data-application");
+	const environment = fn?.inputs.environment as {
+		value: { variables: { TELOS_BINDINGS: string } };
+	};
+	expect(JSON.parse(environment.value.variables.TELOS_BINDINGS)).toMatchObject({
+		buckets: {
+			Attachments: {
+				kind: "s3",
+				bucket: "shop-prod-bucket-attachments",
+				region: "us-east-1",
+			},
+		},
+		caches: {
+			Sessions: {
+				kind: "upstash",
+				url: "https://cache.upstash.io",
+				token: "runtime-token",
+			},
+		},
+	});
+	expect(() =>
+		bucketStatements(
+			[
+				{
+					kind: "s3",
+					bucket: "outside",
+					region: "us-east-1",
+					accountId: "000000000000",
+				},
+			],
+			"123456789012",
+			"aws",
+		),
+	).toThrow(/same AWS account/u);
+});
+
+it("removes uploaded objects when destroying a preview-owned bucket", async () => {
+	const buckets = realizeBuckets(
+		scope(),
+		"us-east-1",
+		[{ name: "PreviewUploads" }],
+		true,
+	);
+	const binding = buckets.PreviewUploads;
+	if (!binding) throw new Error("Missing preview S3 binding.");
+	await value(binding);
+	const bucket = resources.find(
+		({ name }) => name === "shop-prod-bucket-previewuploads",
+	);
+	expect(bucket?.inputs.forceDestroy).toBe(true);
 });

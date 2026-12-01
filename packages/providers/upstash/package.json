@@ -1,0 +1,15 @@
+{
+	"name": "@telos/provider-upstash",
+	"version": "0.0.1",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest run --passWithNoTests"
+	},
+	"dependencies": {
+		"telos": "workspace:*"
+	}
+}

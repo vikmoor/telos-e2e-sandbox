@@ -1,4 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -9,7 +15,6 @@ import {
 	overrideConfig,
 } from "./config.ts";
 import { localHost } from "./local-host.ts";
-import { saveWorkspaceBinding } from "./workspace.ts";
 
 const roots: string[] = [];
 function checkout() {
@@ -35,24 +40,16 @@ test("a new checkout can use the local provider without writing a config", async
 	expect(existsSync(join(root, ".telos"))).toBe(false);
 });
 
-test("workspace bindings stay in the checkout and CI can override them", async () => {
-	vi.stubEnv("TELOS_WORKSPACE", "");
+test("the checkout ignores previous AWS workspace bindings", async () => {
 	const root = checkout();
-	const binding = { account: "111111111111", region: "us-east-2" };
-	await saveWorkspaceBinding(root, binding, false);
-	await expect(saveWorkspaceBinding(root, binding, false)).rejects.toThrow(
-		"--force",
+	mkdirSync(join(root, ".telos"));
+	writeFileSync(
+		join(root, ".telos", "workspace.json"),
+		'{"account":"111111111111","region":"us-east-2"}',
 	);
-	expect(await loadHost(root)).toMatchObject({ name: "aws", aws: binding });
-	expect((await loadHost(checkout())).name).toBe("local");
-	vi.stubEnv(
-		"TELOS_WORKSPACE",
-		JSON.stringify({ ...binding, account: "222222222222" }),
-	);
-	expect(await loadHost(root)).toMatchObject({
-		aws: { account: "222222222222" },
-	});
-	expect(existsSync(join(root, "telos.config.ts"))).toBe(false);
+	vi.stubEnv("TELOS_WORKSPACE", "unavailable workspace");
+	expect((await loadHost(root)).name).toBe("local");
+	expect(Object.keys((await loadConfig(root)).environments)).toEqual(["local"]);
 });
 
 test("the built-in local environment works offline and snapshots take precedence", async () => {
@@ -63,8 +60,32 @@ test("the built-in local environment works offline and snapshots take precedence
 		(await loadConfig(root, { stage: "local" })).environments.local?.provider
 			.name,
 	).toBe("local");
-	await expect(loadHost(root)).rejects.toThrow("TELOS_WORKSPACE");
 	const snapshot = { host: localHost(root), environments: {} };
 	overrideConfig(root, snapshot);
 	expect(await loadConfig(root, { stage: "local" })).toBe(snapshot);
+});
+
+test("checkout-local settings always resolve to the built-in environment", async () => {
+	vi.stubEnv("TELOS_WORKSPACE", "");
+	const root = checkout();
+	mkdirSync(join(root, ".telos", "gen"), { recursive: true });
+	writeFileSync(
+		join(root, ".telos", "gen", "manifest.json"),
+		JSON.stringify({ app: { name: "example" } }),
+	);
+	writeFileSync(
+		join(root, "telos.config.ts"),
+		'throw new Error("legacy config must never run");',
+	);
+	await localHost(root).records.putConfigIfUnchanged(
+		"example",
+		{ version: 5, environments: { staging: { provider: { local: {} } } } },
+		undefined,
+	);
+	const config = await loadConfig(root);
+	expect(config.environments.local?.provider.name).toBe("local");
+	expect(Object.keys(config.environments)).toEqual(["local"]);
+	expect(
+		Object.keys((await loadConfig(root, { stage: "local" })).environments),
+	).toEqual(["local"]);
 });

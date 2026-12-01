@@ -73,11 +73,17 @@ function storedProblem(
 		return "its details are not text";
 	if (record.generation !== undefined && typeof record.generation !== "string")
 		return "its access generation is not text";
+	if (
+		record.provisionId !== undefined &&
+		typeof record.provisionId !== "string"
+	)
+		return "its provision identifier is not text";
 	const forkOf = record.forkOf as Partial<Record<string, unknown>> | undefined;
 	if (
 		forkOf !== undefined &&
 		!(
 			forkOf &&
+			record.kind === "database" &&
 			forkOf.kind === record.kind &&
 			forkOf.name === record.name &&
 			isTarget(forkOf.owner) &&
@@ -90,7 +96,8 @@ function storedProblem(
 	const external = placedOn(record.provider, EXTERNAL_PROVIDER);
 	switch (record.source) {
 		case "external":
-			return isTarget(record.owner) &&
+			return record.kind === "database" &&
+				isTarget(record.owner) &&
 				record.owner.kind === "environment" &&
 				record.status === "ready" &&
 				external &&

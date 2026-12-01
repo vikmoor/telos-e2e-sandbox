@@ -21,6 +21,12 @@ export const PROVIDERS = {
 		/** The stage secret the key lived in before connections had records. */
 		legacySecret: "NeonApiKey",
 	},
+	upstash: {
+		label: "Upstash",
+		authentication: "api-key",
+		option: "apiKeySecret",
+		legacySecret: "UpstashApiKey",
+	},
 	cloudflare: {
 		label: "Cloudflare",
 		authentication: "api-key",
@@ -68,7 +74,13 @@ export function isApiKeyProvider(value: string): value is ApiKeyProvider {
  */
 type PackageDefinition = {
 	readonly vendor?: ProviderId;
-	readonly kinds: readonly ("database" | "runtime" | "webApp")[];
+	readonly kinds: readonly (
+		| "database"
+		| "bucket"
+		| "cache"
+		| "runtime"
+		| "webApp"
+	)[];
 	readonly slots: readonly ("provider" | "dns")[];
 	readonly wholeStage?: true;
 	/**
@@ -83,15 +95,16 @@ type PackageDefinition = {
 export const PROVIDER_PACKAGES = {
 	aws: {
 		vendor: "aws",
-		kinds: ["runtime", "database", "webApp"],
+		kinds: ["runtime", "database", "bucket", "webApp"],
 		slots: ["provider"],
 	},
 	local: {
-		kinds: ["database", "runtime", "webApp"],
+		kinds: ["database", "bucket", "cache", "runtime", "webApp"],
 		slots: ["provider"],
 		wholeStage: true,
 	},
 	neon: { vendor: "neon", kinds: ["database"], slots: [], forks: ["database"] },
+	upstash: { vendor: "upstash", kinds: ["cache"], slots: [] },
 	external: { kinds: ["database"], slots: [] },
 	cloudflare: { vendor: "cloudflare", kinds: [], slots: ["dns"] },
 	route53: { vendor: "aws", kinds: [], slots: ["dns"] },

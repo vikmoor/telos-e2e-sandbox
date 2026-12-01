@@ -2,20 +2,20 @@ import { describe, expect, it } from "vitest";
 import {
 	API_META,
 	ApiError,
-	api,
+	command,
 	currentIdempotency,
 	fail,
 	isTypeContract,
 	isUnimplemented,
 	ok,
+	query,
 	type,
 	unimplemented,
 } from "./index.ts";
 
-describe("api() with outcomes", () => {
-	const get = api(
+describe("operations with outcomes", () => {
+	const get = query(
 		{
-			mode: "query",
 			errors: { noteNotFound: 404, stale: { status: 409, message: "Stale" } },
 		},
 		async (input: { id: string }) => {
@@ -49,9 +49,8 @@ describe("api() with outcomes", () => {
 			status: 409,
 			message: "Stale",
 		});
-		const bare = api(
-			{ mode: "query", errors: { quotaExceeded: 429 } },
-			async () => fail("quotaExceeded"),
+		const bare = query({ errors: { quotaExceeded: 429 } }, async () =>
+			fail("quotaExceeded"),
 		);
 		await expect(bare()).rejects.toMatchObject({
 			status: 429,
@@ -66,21 +65,19 @@ describe("api() with outcomes", () => {
 	});
 
 	it("passes plain return values through untouched", async () => {
-		const plain = api({ mode: "query" }, async () => ({ ok: "yes" }));
+		const plain = query({}, async () => ({ ok: "yes" }));
 		await expect(plain()).resolves.toEqual({ ok: "yes" });
-		const empty = api({ mode: "command", errors: { x: 400 } }, async () =>
-			ok(),
-		);
+		const empty = command({ errors: { x: 400 } }, async () => ok());
 		await expect(empty()).resolves.toBeUndefined();
 	});
 
 	it("validates the errors table at declaration time", () => {
 		expect(() =>
-			api({ mode: "query", errors: { "not an id": 404 } }, async () => ok()),
+			query({ errors: { "not an id": 404 } }, async () => ok()),
 		).toThrow(/identifier/u);
-		expect(() =>
-			api({ mode: "query", errors: { fine: 200 } }, async () => ok()),
-		).toThrow(/4xx or 5xx/u);
+		expect(() => query({ errors: { fine: 200 } }, async () => ok())).toThrow(
+			/4xx or 5xx/u,
+		);
 		expect(get[API_META].errors).toEqual({
 			noteNotFound: { status: 404 },
 			stale: { status: 409, message: "Stale" },
@@ -88,7 +85,7 @@ describe("api() with outcomes", () => {
 	});
 });
 
-describe("api() with a Standard Schema input", () => {
+describe("operations with a Standard Schema input", () => {
 	const emailSchema = {
 		"~standard": {
 			version: 1 as const,
@@ -104,10 +101,9 @@ describe("api() with a Standard Schema input", () => {
 				| undefined,
 		},
 	};
-	const subscribe = api(
-		{ mode: "command", input: emailSchema },
-		async (input) => ({ stored: input.email }),
-	);
+	const subscribe = command({ input: emailSchema }, async (input) => ({
+		stored: input.email,
+	}));
 
 	it("validates and hands the schema's output to the handler", async () => {
 		await expect(subscribe({ email: "  A@Example.com " })).resolves.toEqual({
@@ -124,7 +120,7 @@ describe("api() with a Standard Schema input", () => {
 	});
 });
 
-describe("design-first api() primitives", () => {
+describe("design-first operations", () => {
 	it("supports type<T>() as a passthrough input/output contract and unimplemented() stubs", async () => {
 		const inputContract = type<{ id: string }>();
 		const outputContract = type<{ id: string; ok: boolean }>();
@@ -132,9 +128,8 @@ describe("design-first api() primitives", () => {
 		const stub = unimplemented("checkout pending");
 		expect(isUnimplemented(stub)).toBe(true);
 
-		const endpoint = api(
+		const endpoint = command(
 			{
-				mode: "command",
 				input: inputContract,
 				output: outputContract,
 				errors: ["emptyOrder", "insufficientStock"],
@@ -153,19 +148,16 @@ describe("design-first api() primitives", () => {
 
 	it("rejects array-form errors on exposed endpoints and duplicate error kinds", () => {
 		expect(() =>
-			api(
+			command(
 				{
-					mode: "command",
-					expose: true,
-					method: "POST",
-					path: "/x",
+					http: { method: "POST", path: "/x" },
 					errors: ["badInput"],
 				},
 				async () => fail("badInput"),
 			),
 		).toThrow(/HTTP status/u);
 		expect(() =>
-			api({ mode: "command", errors: ["dup", "dup"] }, async () => fail("dup")),
+			command({ errors: ["dup", "dup"] }, async () => fail("dup")),
 		).toThrow(/Duplicate error kind/u);
 	});
 
@@ -177,12 +169,9 @@ describe("design-first api() primitives", () => {
 			"../internal/runtime/index.ts"
 		);
 		resetEndpoints();
-		const endpoint = api(
+		const endpoint = query(
 			{
-				mode: "query",
-				expose: true,
-				method: "GET",
-				path: "/users/:id",
+				http: { method: "GET", path: "/users/:id" },
 				input: type<{ id: string }>(),
 				output: type<{ id: string; name: string }>(),
 			},
@@ -225,9 +214,8 @@ describe("design-first api() primitives", () => {
 	});
 
 	it("provides db.unitOfWork idempotency options via currentIdempotency() without duplicating operation names", async () => {
-		const place = api(
+		const place = command(
 			{
-				mode: "command",
 				idempotency: { key: "checkoutId", operation: "shop.placeOrder" },
 				input: type<{ checkoutId: string; amount: number }>(),
 				output: type<{
@@ -248,8 +236,8 @@ describe("design-first api() primitives", () => {
 				input: { amount: 500 },
 			},
 		});
-		expect(() =>
-			api({ mode: "query", idempotency: { key: "id" } }, async () => 1),
-		).toThrow(/command endpoints/u);
+		expect(() => query({ idempotency: { key: "id" } }, async () => 1)).toThrow(
+			/command endpoints/u,
+		);
 	});
 });

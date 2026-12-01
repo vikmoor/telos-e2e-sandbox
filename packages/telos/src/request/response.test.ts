@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { type ApiContract, ApiError, api } from "../api/index.ts";
+import { type ApiContract, ApiError, command } from "../api/index.ts";
 import { createExposedApiSurface } from "../internal/http/index.ts";
 import {
 	createModuleClient,
@@ -26,7 +26,7 @@ afterEach(resetEndpoints);
 
 describe("typed response headers", () => {
 	it("does not leak success cookies when response serialization fails", async () => {
-		const handler = api({ mode: "command" }, async () => {
+		const handler = command({}, async () => {
 			setResponseHeader("set-cookie", "session=should-not-be-sent");
 			return { invalidJson: 1n };
 		});
@@ -40,7 +40,7 @@ describe("typed response headers", () => {
 	});
 
 	it("preserves typed validation, JSON and client calls, isolating concurrent HTTP requests", async () => {
-		const login = api({ mode: "command" }, async (input: { id: string }) => {
+		const login = command({}, async (input: { id: string }) => {
 			await Promise.resolve();
 			setResponseHeader("set-cookie", `session=${input.id}; HttpOnly; Path=/`);
 			appendResponseHeader("set-cookie", "preference=dark; Path=/");
@@ -82,7 +82,7 @@ describe("typed response headers", () => {
 			name: "nested",
 			path: "/nested",
 		};
-		const nested = api({ mode: "command" }, async () => {
+		const nested = command({}, async () => {
 			setResponseHeader("x-nested", "yes");
 		});
 		registerEndpointLoader(
@@ -91,7 +91,7 @@ describe("typed response headers", () => {
 			nestedRoute,
 		);
 		const client = createModuleClient<typeof nested>(nestedRoute);
-		const parent = api({ mode: "command" }, async (input: { id: string }) => {
+		const parent = command({}, async (input: { id: string }) => {
 			await client();
 			if (input.id === "fail") throw ApiError.badRequest();
 		});

@@ -1,12 +1,9 @@
-import { api, fail, ok } from "telos/api";
+import { command, fail, ok } from "telos/api";
 import { noteRepository } from "~notes/database/repositories/notes.repository.ts";
 
-export const remove = api(
+export const remove = command(
 	{
-		mode: "command",
-		expose: true,
-		method: "DELETE",
-		path: "/notes/:id",
+		http: { method: "DELETE", path: "/notes/:id" },
 		errors: { noteNotFound: 404 },
 	},
 	async (input: { readonly id: string }) =>

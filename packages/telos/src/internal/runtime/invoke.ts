@@ -6,6 +6,7 @@ import {
 	validateApiInput,
 } from "../../api/index.ts";
 import type { EnqueueOptions, JobReceipt } from "../../jobs/index.ts";
+import { runtimeSpan, traceparent } from "../../trace/index.ts";
 import { validateWire } from "../wire/index.ts";
 import {
 	assertDirectExecutionAllowed,
@@ -117,11 +118,21 @@ async function executeRemote(
 		throw new Error(
 			`${contract.address} runs in runtime "${runtime}", which this process cannot reach.`,
 		);
-	const result = (await transport(runtime, {
-		action: "invoke",
-		operation: contract.address,
-		...(input === undefined ? {} : { input }),
-	})) as InvocationResult;
+	const result = await runtimeSpan(
+		"runtime.client",
+		contract.address,
+		async () => {
+			const parent = traceparent();
+			return (await transport(runtime, {
+				action: "invoke",
+				operation: contract.address,
+				...(parent ? { traceparent: parent } : {}),
+				...(input === undefined ? {} : { input }),
+			})) as InvocationResult;
+		},
+		{ destinationRuntime: runtime },
+		(result) => (result.ok ? "ok" : result.kind),
+	);
 	if (result.ok) return result.value;
 	const declared = (
 		contract.errors as Readonly<Record<string, unknown>> | undefined
@@ -186,23 +197,25 @@ export async function enqueue(
 		await validateApiInput(endpoint[API_META].input, snapshot);
 	}
 	const frame = currentUnitOfWork();
-	const receipt = frame
-		? await (async () => {
-				// Inside a unit of work the job is part of the transaction, not a call out of it.
-				assertSubmissionKey(options?.key);
-				return recordInUnitOfWork(frame, {
-					operation: contract.address,
-					input: snapshot ?? null,
-					...(options?.key === undefined ? {} : { key: options.key }),
-					fingerprint: contract.jobFingerprint ?? contract.fingerprint,
-					maxAttempts: contract.background?.maxAttempts ?? 5,
-				});
-			})()
-		: await resolveResource<JobSubmitter>(JOBS_RESOURCE).enqueue(
-				contract,
-				snapshot,
-				options,
-			);
+	const receipt = await runtimeSpan("enqueue", contract.address, async () =>
+		frame
+			? await (async () => {
+					// Inside a unit of work the job is part of the transaction, not a call out of it.
+					assertSubmissionKey(options?.key);
+					return recordInUnitOfWork(frame, {
+						operation: contract.address,
+						input: snapshot ?? null,
+						...(options?.key === undefined ? {} : { key: options.key }),
+						fingerprint: contract.jobFingerprint ?? contract.fingerprint,
+						maxAttempts: contract.background?.maxAttempts ?? 5,
+					});
+				})()
+			: await resolveResource<JobSubmitter>(JOBS_RESOURCE).enqueue(
+					contract,
+					snapshot,
+					options,
+				),
+	);
 	recordStoryboardInstant({
 		kind: "enqueue",
 		target: contract.address,

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { forgetConfig, overrideConfig } from "@telos/control-plane";
-import type { TelosConfig } from "telos/platform";
 import { afterEach, expect, it, vi } from "vitest";
 import { setup } from "./commands/setup.ts";
 import {
@@ -59,6 +58,7 @@ it("hands the run's target to the worker as resolved, and refuses a deploy or re
 		JSON.stringify({ ...old, action: "destroy", target }),
 	);
 	expect(runnerTarget("destroy")).toEqual(target);
+	expect(() => requireLocalOrConsole("pr-7")).not.toThrow();
 	expect(() => runnerTarget("deploy")).toThrow(
 		"This console run is a destroy, not a deploy.",
 	);
@@ -79,20 +79,11 @@ it("hands the run's target to the worker as resolved, and refuses a deploy or re
 	expect(runnerTarget("deploy")).toBeUndefined();
 });
 
-it("allows local CLI deployment and refuses hosted deployment outside the console", async () => {
+it("allows only the built-in environment for direct CLI deployments", () => {
 	vi.stubEnv("TELOS_CONSOLE_SNAPSHOT", "");
-	overrideConfig("/console-runner-test", {
-		environments: {
-			dev: { provider: { name: "local", supports: [] } },
-			production: { provider: { name: "aws", supports: [] } },
-		},
-	} as TelosConfig);
-	await expect(
-		requireLocalOrConsole("/console-runner-test", "dev"),
-	).resolves.toBeUndefined();
-	await expect(
-		requireLocalOrConsole("/console-runner-test", "production"),
-	).rejects.toThrow("Hosted deployments are managed by Telos Console");
+	expect(() => requireLocalOrConsole("local")).not.toThrow();
+	expect(() => requireLocalOrConsole("dev")).toThrow("Telos Console");
+	expect(() => requireLocalOrConsole("local", "dev")).toThrow("Telos Console");
 });
 
 it("redirects AWS setup to the console before provisioning anything", async () => {
@@ -111,7 +102,9 @@ it("redirects AWS setup to the console before provisioning anything", async () =
 				"--yes",
 			],
 		}),
-	).rejects.toThrow("Hosted environments are managed in Telos Console");
+	).rejects.toThrow(
+		"Manage hosted environments, previews, and resources in Telos Console",
+	);
 });
 
 it("materializes only the environment a run's target needs, and everything for a job with none", async () => {

@@ -12,6 +12,7 @@ import {
 	type ResourceRecord,
 	readConsoleQueues,
 	readProjects,
+	receiptResources,
 	type StoredConfigDocument,
 	sharesInstance,
 	specConnection,
@@ -98,7 +99,7 @@ export async function instanceConsumers(
 	for (const receipt of receipts) {
 		if (excluded(receipt.stage)) continue;
 		// A database the stage realized itself uses no instance.
-		const names = receipt.databases.flatMap((database) =>
+		const names = receiptResources(receipt).flatMap((database) =>
 			database.instance && filedAt(database.instance, ref)
 				? [database.name]
 				: [],
@@ -157,7 +158,7 @@ function consumerProblem(
 	}
 	const names = consumer.names.join(", ");
 	if (targetStage(consumer.target) === stage)
-		return `${what} is used by the deployed application in ${stage} (as ${names}). Bind ${consumer.names.length === 1 ? "that name" : "those names"} to another database and deploy first, or destroy the environment.`;
+		return `${what} is used by the deployed application in ${stage} (as ${names}). Bind ${consumer.names.length === 1 ? "that name" : "those names"} to another ${ref.kind} and deploy first, or destroy the environment.`;
 	return `${what} in ${stage} is shared with ${targetLabel(consumer.target)} (as ${names}), whose deployed application uses it. Remove that preview first.`;
 }
 

@@ -19,7 +19,7 @@ import {
  */
 
 /** The kinds that are resources: they exist without application code. Runtimes and web apps are services, the application itself. */
-export const RESOURCE_KINDS = ["database"] as const;
+export const RESOURCE_KINDS = ["database", "bucket", "cache"] as const;
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 
 export function isResourceKind(value: string): value is ResourceKind {
@@ -152,6 +152,8 @@ export type ManagedInstance = RecordFields &
 		 * it lasts.
 		 */
 		readonly forkOf?: EnvironmentInstanceRef;
+		/** Stable identifier used by resource providers to reconcile an interrupted create. */
+		readonly provisionId?: string;
 		/** Who owns it, and so how long it lasts (`removedWithOwner`). */
 		readonly owner: Target;
 		readonly source: "telos";
@@ -251,18 +253,36 @@ export type DatabaseAccess = {
 	readonly directUrl?: string;
 };
 
+export type BucketAccess = {
+	readonly kind: "s3";
+	readonly accountId: string;
+	readonly bucket: string;
+	readonly region: string;
+};
+
+export type CacheAccess = {
+	readonly kind: "upstash";
+	readonly url: string;
+	readonly token: string;
+};
+
+export type ResourceAccess = DatabaseAccess | BucketAccess | CacheAccess;
+
 /**
  * Which resource answers each name the application declares, per kind. A
  * declared name with no entry is answered by the resource of the same name.
  */
 export type ResourceBindings = {
+	readonly buckets?: Readonly<Record<string, string>>;
+	readonly caches?: Readonly<Record<string, string>>;
 	readonly databases?: Readonly<Record<string, string>>;
 };
 
-const KIND_BINDINGS = { database: "databases" } as const satisfies Record<
-	ResourceKind,
-	keyof ResourceBindings
->;
+const KIND_BINDINGS = {
+	database: "databases",
+	bucket: "buckets",
+	cache: "caches",
+} as const satisfies Record<ResourceKind, keyof ResourceBindings>;
 
 /** The resource a declared name is bound to in an environment. */
 export function boundResource(
@@ -320,10 +340,8 @@ export function bindingProblems(
 		return [`${where}: bindings must be an object.`];
 	const problems: string[] = [];
 	for (const [key, map] of Object.entries(bindings)) {
-		if (key !== "databases") {
-			problems.push(
-				`${where}: bindings.${key} is not a kind that binds; only databases do.`,
-			);
+		if (!Object.values(KIND_BINDINGS).some((kindKey) => kindKey === key)) {
+			problems.push(`${where}: bindings.${key} is not a kind that binds.`);
 			continue;
 		}
 		if (!map || typeof map !== "object" || Array.isArray(map)) {

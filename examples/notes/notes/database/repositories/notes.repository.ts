@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { clock } from "telos/clock";
 import { repository } from "telos/repository";
-import { db } from "~notes/database/notes.database.ts";
+import { db } from "~notes/database/db.ts";
 import { notes } from "~notes/database/schema/index.ts";
 import type { Note } from "~notes/domain/note.ts";
 

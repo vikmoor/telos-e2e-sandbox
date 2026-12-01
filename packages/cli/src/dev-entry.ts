@@ -1,8 +1,8 @@
 /**
- * Child process entry for `telos dev`. Regenerates, boots the app with
- * local persistent databases, and serves it. The parent supervises restarts.
+ * Child process entry for `telos dev`. Boots the generated app with local
+ * persistent databases. The parent regenerates the app and supervises restarts.
  */
-import { generate } from "@telos/compiler";
+import { readManifest } from "@telos/compiler";
 import { startApp } from "telos/internal/host";
 import { parseArgs } from "./args.ts";
 
@@ -11,7 +11,7 @@ const root = flags.root;
 const port = Number(flags.port ?? 3000);
 if (!root) throw new Error("dev-entry requires --root");
 
-const { manifest } = generate(root);
+const manifest = readManifest(root);
 const app = await startApp({ root, manifest, mode: "local" });
 const server = Bun.serve({ port, fetch: app.fetch });
 

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { api } from "../../api/index.ts";
+import { command, query } from "../../api/index.ts";
 import {
 	afterCommit,
 	database,
@@ -10,12 +10,12 @@ import { enqueue } from "./invoke.ts";
 
 it("prevents direct command calls and after-commit callbacks from queries", async () => {
 	const body = vi.fn(async () => 1);
-	const command = api({ mode: "command" }, body);
-	const query = api({ mode: "query" }, async () => command());
-	await expect(query()).rejects.toThrow(/Query operations cannot/);
+	const writeCommand = command({}, body);
+	const readQuery = query({}, async () => writeCommand());
+	await expect(readQuery()).rejects.toThrow(/Query operations cannot/);
 	expect(body).not.toHaveBeenCalled();
 	await expect(
-		api({ mode: "query" }, async () =>
+		query({}, async () =>
 			afterCommit(async () => {
 				await body();
 			}),
@@ -31,13 +31,13 @@ it("blocks cached database mutation methods while allowing reads and isolated co
 	bindResource(databaseResourceKey("Effects"), { insert: write, select: read });
 	const cached = db.insert;
 	try {
-		const query = api({ mode: "query" }, async () => cached({} as never));
-		await expect(query()).rejects.toThrow(/database.insert/);
+		const readQuery = query({}, async () => cached({} as never));
+		await expect(readQuery()).rejects.toThrow(/database.insert/);
 		expect(write).not.toHaveBeenCalled();
-		expect(await api({ mode: "query" }, async () => db.select())()).toBe(2);
+		expect(await query({}, async () => db.select())()).toBe(2);
 		const [allowed, rejected] = await Promise.allSettled([
-			api({ mode: "command" }, async () => cached({} as never))(),
-			query(),
+			command({}, async () => cached({} as never))(),
+			readQuery(),
 		]);
 		expect(allowed.status).toBe("fulfilled");
 		expect(rejected.status).toBe("rejected");
@@ -48,7 +48,7 @@ it("blocks cached database mutation methods while allowing reads and isolated co
 });
 
 it("blocks queue submission from a query before touching the job store", async () => {
-	const query = api({ mode: "query" }, async () =>
+	const readQuery = query({}, async () =>
 		enqueue({
 			address: "test.write",
 			module: "test",
@@ -59,5 +59,5 @@ it("blocks queue submission from a query before touching the job store", async (
 			background: {},
 		}),
 	);
-	await expect(query()).rejects.toThrow(/enqueue background jobs/);
+	await expect(readQuery()).rejects.toThrow(/enqueue background jobs/);
 });

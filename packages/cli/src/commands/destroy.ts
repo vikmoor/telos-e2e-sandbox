@@ -20,16 +20,16 @@ import type { Command } from "../index.ts";
 
 export const destroy: Command = {
 	name: "destroy",
-	summary:
-		"Tear down an environment's application: --env <name> [--yes]. Its resources stay; a preview's own are removed with it",
+	summary: "Tear down the local application: --env local [--yes]",
+	help: "Usage: telos destroy --env local [--yes]",
 	async run({ root, args }) {
 		const { flags } = parseArgs(args);
 		const stage = flags.stage;
-		if (!stage) throw new Error("Usage: telos destroy --env <name> [--yes]");
+		if (!stage) throw new Error("Usage: telos destroy --env local [--yes]");
+		requireLocalOrConsole(stage);
 		// A fresh checkout has no plan.json; the project's name is enough to find the receipt on the host.
 		const application =
 			readPlan(root, stage)?.application ?? generate(root).manifest.app.name;
-		await requireLocalOrConsole(root, stage);
 		const host = await loadHost(root, stage);
 		// A console run removes the target the console resolved, checked against the records.
 		const given = runnerTarget("destroy");

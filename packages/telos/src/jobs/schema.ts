@@ -21,3 +21,27 @@ create table if not exists telos_jobs (
 );
 create index if not exists telos_jobs_ready on telos_jobs(status, available_at);
 `;
+
+export const SCHEDULES_SQL = `
+alter table telos_jobs add column if not exists schedule_id text;
+alter table telos_jobs add column if not exists scheduled_for bigint;
+create index if not exists telos_jobs_schedule_active
+ on telos_jobs(schedule_id, scheduled_for) where status in ('running', 'pending');
+create table if not exists telos_schedules (id text primary key);
+create table if not exists telos_schedule_occurrences (
+ id text primary key,
+ schedule_id text not null,
+ operation text not null,
+ scheduled_for bigint not null,
+ recorded_at bigint not null,
+ skipped_at bigint,
+ status text not null,
+ source text not null,
+ job_id text
+);
+create index if not exists telos_schedule_occurrences_latest
+ on telos_schedule_occurrences(schedule_id, scheduled_for desc);
+`;
+
+export const TRACE_SQL =
+	"alter table telos_jobs add column if not exists traceparent text;";

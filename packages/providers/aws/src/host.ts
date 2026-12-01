@@ -945,23 +945,3 @@ export async function connectAwsHost(options: {
 
 	return { account, region: options.region, bucket, kmsAlias, steps };
 }
-
-/** The `awsHost({ ... })` expression for telos.config.ts, listing only the non-default fields. */
-export function renderAwsHost(
-	result: Pick<ConnectResult, "account" | "region" | "bucket" | "kmsAlias"> & {
-		readonly profile?: string;
-	},
-): string {
-	const fields = [
-		`account: ${JSON.stringify(result.account)}`,
-		`region: ${JSON.stringify(result.region)}`,
-		...(result.bucket !== defaultBucketName(result.account, result.region)
-			? [`bucket: ${JSON.stringify(result.bucket)}`]
-			: []),
-		...(result.kmsAlias !== "alias/telos"
-			? [`kmsAlias: ${JSON.stringify(result.kmsAlias)}`]
-			: []),
-		...(result.profile ? [`profile: ${JSON.stringify(result.profile)}`] : []),
-	];
-	return `awsHost({ ${fields.join(", ")} })`;
-}

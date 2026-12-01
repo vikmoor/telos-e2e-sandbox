@@ -8,20 +8,28 @@ export type BackgroundOptions = {
 export type EnqueueOptions = { readonly key?: string };
 export type JobReceipt = { readonly id: string; readonly operation: string };
 export type JobStatus = "pending" | "running" | "succeeded" | "failed";
-export type Job = JobReceipt & {
-	readonly input: unknown;
-	readonly status: JobStatus;
-	readonly attempts: number;
-	readonly createdAt: number;
-	readonly updatedAt: number;
-	readonly result?: unknown;
-	readonly error?: { readonly code: string; readonly message: string };
+type JobSchedule = {
+	readonly schedule?: string;
+	readonly scheduledFor?: string;
 };
-export const jobContext = new AsyncLocalStorage<{
-	readonly id: string;
-	readonly operation: string;
-	readonly attempt: number;
-}>();
+export type Job = JobReceipt &
+	JobSchedule & {
+		readonly input: unknown;
+		readonly traceparent?: string;
+		readonly status: JobStatus;
+		readonly attempts: number;
+		readonly createdAt: number;
+		readonly updatedAt: number;
+		readonly result?: unknown;
+		readonly error?: { readonly code: string; readonly message: string };
+	};
+export const jobContext = new AsyncLocalStorage<
+	JobSchedule & {
+		readonly id: string;
+		readonly operation: string;
+		readonly attempt: number;
+	}
+>();
 /** Available during background execution, including helpers and ports. */
 export function currentJob() {
 	return jobContext.getStore();

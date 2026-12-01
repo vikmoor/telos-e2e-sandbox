@@ -184,6 +184,7 @@ describe("linkRolePolicy", () => {
 		};
 		expect(policy.Statement.map((s) => s.Sid)).toEqual([
 			"AppResources",
+			"AppTenantTables",
 			"AppRoles",
 			"ServiceLinkedRoles",
 			"LinkStack",
@@ -196,6 +197,15 @@ describe("linkRolePolicy", () => {
 			"arn:aws:iam::*:role/*-*-preview-router-role-*",
 			"arn:aws:iam::*:policy/*-*",
 		]);
+		expect(
+			policy.Statement.find((s) => s.Sid === "AppTenantTables"),
+		).toMatchObject({
+			Resource: "arn:aws:dynamodb:*:*:table/*-*-web-*-tenants-*",
+			Action: expect.arrayContaining([
+				"dynamodb:CreateTable",
+				"dynamodb:DeleteTable",
+			]),
+		});
 		expect(JSON.stringify(policy)).not.toContain("AdministratorAccess");
 		const cleanup = linkCleanupPolicy("telos-link-prod") as {
 			Statement: { Resource: unknown; Action?: unknown }[];

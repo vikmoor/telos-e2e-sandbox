@@ -17,6 +17,7 @@
 		"@telos/compiler": "workspace:*",
 		"@telos/provider-aws": "workspace:*",
 		"@telos/provider-local": "workspace:*",
+		"@telos/provider-upstash": "workspace:*",
 		"semver": "^7.7.0",
 		"telos": "workspace:*"
 	},

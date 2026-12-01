@@ -1,8 +1,10 @@
+import { relative } from "node:path";
 import ts from "typescript";
-import { walkValueDependencies } from "./dependencies.ts";
+import { locationOf } from "./ast.ts";
+import { operationRoots, walkValueDependencies } from "./dependencies.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import type { ApiManifest } from "./model.ts";
-import { factoryOf, symbolAt } from "./symbols.ts";
+import { factoryOf, packageExport, symbolAt } from "./symbols.ts";
 
 /** Follow concrete repository methods and generated clients, without treating every
  * method on a repository as called. Ports remain opaque external boundaries.
@@ -71,24 +73,31 @@ export function checkQueryEffects(
 			return { receiver: node.expression, name: node.argumentExpression.text };
 	};
 	for (const api of apis.filter((api) => api.mode === "query")) {
-		const root = endpoints.get(api.address)?.arguments[1];
-		if (!root) continue;
+		const call = endpoints.get(api.address);
+		if (!call) continue;
 		const visited = new Set<ts.Node>();
-		const report = (node: ts.Node, action: string) =>
-			diagnostics.add(
-				"TELOS_QUERY_WRITE",
-				`Query ${api.address} cannot ${action}.`,
-				node,
-				"Move the write to a command; use readers or read-only repository methods here.",
-			);
-		const walk = (node: ts.Node): void =>
+		const walk = (
+			node: ts.Node,
+			callers: readonly ts.CallExpression[] = [],
+		): void =>
 			walkValueDependencies(
 				program,
 				[{ node, label: api.address }],
-				(current) => {
+				(current, _label, via) => {
 					if (visited.has(current)) return false;
 					visited.add(current);
 					if (!ts.isCallExpression(current)) return;
+					const report = (write: ts.CallExpression, action: string) => {
+						const path = [...callers, ...via]
+							.map((call) => relative(diagnostics.root, locationOf(call)))
+							.join(" → ");
+						diagnostics.add(
+							"TELOS_QUERY_WRITE",
+							`Query ${api.address} cannot ${action}.`,
+							write,
+							`${path ? `Reached through ${path}. ` : ""}Move the write to a command or use a read-only operation here.`,
+						);
+					};
 					const factory = factoryOf(program, current);
 					if (factory === "port") return false;
 					if (factory === "repository") return false; // individual method calls are followed below
@@ -112,7 +121,8 @@ export function checkQueryEffects(
 								current,
 								`invoke ${client.address}${access?.name === "enqueue" ? ".enqueue" : ""}`,
 							);
-						for (const argument of current.arguments) walk(argument);
+						for (const argument of current.arguments)
+							walk(argument, [...callers, ...via]);
 						return false;
 					}
 					if (
@@ -121,13 +131,81 @@ export function checkQueryEffects(
 					) {
 						if (modes.get(target) !== "query")
 							report(current, "invoke a command or raw endpoint");
-						for (const argument of current.arguments) walk(argument);
+						for (const argument of current.arguments)
+							walk(argument, [...callers, ...via]);
+						return false;
+					}
+					const targetSymbol = symbolAt(checker, target);
+					if (
+						targetSymbol?.name === "enqueue" &&
+						targetSymbol ===
+							packageExport(program, current, "telos/email", "enqueue")
+					) {
+						report(current, "send email");
+						return false;
+					}
+					const signature = checker.getResolvedSignature(current)?.declaration;
+					if (
+						signature &&
+						ts.isMethodSignature(signature) &&
+						ts.isIdentifier(signature.name) &&
+						["insert", "update", "delete"].includes(signature.name.text) &&
+						ts.isTypeAliasDeclaration(signature.parent.parent) &&
+						symbolAt(checker, signature.parent.parent.name) ===
+							packageExport(
+								program,
+								current,
+								"telos/repository",
+								"RepositoryVerbs",
+							)
+					) {
+						report(current, `call repository.${signature.name.text}()`);
+						for (const argument of current.arguments)
+							walk(argument, [...callers, ...via]);
 						return false;
 					}
 					if (!access) return;
 					const receiver = resolve(access.receiver);
 					if (!ts.isCallExpression(receiver)) return;
-					const receiverKind = factoryOf(program, receiver);
+					const scope = member(resolve(receiver.expression));
+					const scopedReceiver =
+						(scope?.name === "forTenant" || scope?.name === "forApp") &&
+						resolve(scope.receiver);
+					const receiverKind =
+						factoryOf(program, receiver) ??
+						(scopedReceiver && ts.isCallExpression(scopedReceiver)
+							? factoryOf(program, scopedReceiver)
+							: undefined);
+					if (
+						(receiverKind === "rateLimit" &&
+							["consume", "cleanup"].includes(access.name)) ||
+						(receiverKind === "lock" &&
+							[
+								"tryAcquire",
+								"tryWithLease",
+								"release",
+								"renew",
+								"cleanup",
+							].includes(access.name))
+					) {
+						report(current, `call ${receiverKind}.${access.name}()`);
+						return false;
+					}
+					if (receiverKind === "auditLog" && access.name === "record") {
+						report(current, "record an audit entry");
+						return false;
+					}
+					if (receiverKind === "topic" && access.name === "publish") {
+						report(current, "publish events");
+						return false;
+					}
+					if (
+						receiverKind === "mailer" &&
+						["enqueue", "send"].includes(access.name)
+					) {
+						report(current, "send email");
+						return false;
+					}
 					if (
 						receiverKind === "database" &&
 						[
@@ -141,19 +219,35 @@ export function checkQueryEffects(
 						report(current, `call database.${access.name}()`);
 						return false;
 					}
+					if (
+						receiverKind === "bucket" &&
+						["put", "delete"].includes(access.name)
+					) {
+						report(current, `call bucket.${access.name}()`);
+						return false;
+					}
+					if (
+						receiverKind === "cache" &&
+						["set", "delete"].includes(access.name)
+					) {
+						report(current, `call cache.${access.name}()`);
+						return false;
+					}
 					if (receiverKind === "repository") {
 						if (["insert", "update", "delete"].includes(access.name))
 							report(current, `call repository.${access.name}()`);
 						else if (access.name !== "find") {
 							const declaration =
 								checker.getResolvedSignature(current)?.declaration;
-							if (declaration) walk(declaration);
+							if (declaration) walk(declaration, [...callers, ...via, current]);
 						}
-						for (const argument of current.arguments) walk(argument);
+						for (const argument of current.arguments)
+							walk(argument, [...callers, ...via]);
 						return false;
 					}
 				},
 			);
-		walk(root);
+		for (const root of operationRoots(checker, call, api.address))
+			walk(root.node);
 	}
 }

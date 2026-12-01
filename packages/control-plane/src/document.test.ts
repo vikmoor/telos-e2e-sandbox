@@ -186,7 +186,7 @@ describe("validateConfigDocument", () => {
 		expect(problems).toEqual([
 			'Environment name "Prod" must be lowercase kebab-case.',
 			'Environment "Prod" provider must name exactly one provider, such as { aws: { region: "us-east-2" } }.',
-			'Environment "dev" provider: unknown provider "nope". Known: aws, local, neon, external, cloudflare, route53.',
+			'Environment "dev" provider: unknown provider "nope". Known: aws, local, neon, upstash, external, cloudflare, route53.',
 			'Environment "dev" tracks branch "main", which "Prod" already tracks. One environment per branch.',
 			'Environment "dev": deploy must be "manual" or "on-push".',
 			'TTL "soon" must be a whole number of hours or days, such as "36h" or "7d".',
@@ -280,7 +280,7 @@ describe("retired preview settings", () => {
 			'Environment "dev" previews.max must be a whole number of at least 1.',
 		]);
 		const refusal =
-			'Environment "dev" previews.branches is not supported: previews are made for pull requests, and by hand with `telos preview create --from`, never for pushed branches. Remove it.';
+			'Environment "dev" previews.branches is not supported: previews are made for pull requests. Remove it.';
 		// Written: refused.
 		expect(retiredSettingProblems(stored)).toEqual([refusal]);
 		expect(() =>
@@ -330,7 +330,7 @@ describe("validateConfigDocument placement", () => {
 		expect(
 			validateConfigDocument({ version: 5, ...environment("services") }, names),
 		).toEqual([
-			`Environment "dev" services.databases: a database is a resource, not a service; add it with telos resource create database <Name> --env dev --on <provider>, or from the environment's canvas in the console.`,
+			`Environment "dev" services.databases: a database is a resource, not a service; add it from the environment's canvas in Telos Console.`,
 		]);
 		// An earlier document said the same thing when it meant something; upgrading drops it.
 		expect(
@@ -392,7 +392,7 @@ describe("validateConfigDocument placement", () => {
 			),
 		).toEqual([
 			'Environment "prod" services.webApps.Ghost: the application declares no web app named "Ghost". Declared: Shop.',
-			'Environment "prod" services.webApps.Shop: unknown provider "nope". Known: aws, local, neon, external, cloudflare, route53.',
+			'Environment "prod" services.webApps.Shop: unknown provider "nope". Known: aws, local, neon, upstash, external, cloudflare, route53.',
 			'Environment "prod" services.runtimes.application: provider "neon" cannot run runtimes.',
 			'Environment "prod" services.ports: only runtimes and webApps can be given a provider, then by name.',
 			'Environment "dev" services must be an object of runtimes and webApps, each mapping service names to providers.',
@@ -453,6 +453,28 @@ async function workspace() {
 }
 
 describe("materializeConfig", () => {
+	it("preserves explicit tracing settings and rejects nonboolean values", async () => {
+		for (const tracing of [true, false]) {
+			const config = await materializeConfig(
+				{
+					version: 5,
+					environments: {
+						dev: { provider: { aws: { region: "us-east-2" } }, tracing },
+					},
+				},
+				{ root: ROOT, names },
+			);
+			expect(config.environments.dev?.tracing).toBe(tracing);
+		}
+		expect(
+			validateConfigDocument({
+				version: 5,
+				environments: {
+					dev: { provider: { aws: {} }, tracing: "yes" as unknown as boolean },
+				},
+			}),
+		).toContain("dev: tracing must be a boolean.");
+	});
 	it("materializes runtime sizing independently of inherited placement", async () => {
 		const config = await materializeConfig(
 			{

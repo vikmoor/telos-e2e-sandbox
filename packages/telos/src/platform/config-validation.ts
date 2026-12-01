@@ -29,6 +29,7 @@ import { environmentNameProblem, isKebabCase } from "./targets.ts";
 
 const ENVIRONMENT_FIELDS: readonly string[] = [
 	"runtimeSettings",
+	"tracing",
 	"services",
 	"bindings",
 	"branch",
@@ -38,6 +39,8 @@ const ENVIRONMENT_FIELDS: readonly string[] = [
 
 const KIND_WORD: Readonly<Record<ComponentKind, string>> = {
 	database: "databases",
+	bucket: "buckets",
+	cache: "caches",
 	runtime: "runtimes",
 	webApp: "web apps",
 };
@@ -131,9 +134,9 @@ export function validateConfigDocument(
 			else
 				for (const [key, entries] of Object.entries(services)) {
 					const kind = COMPONENT_PHASES.find((k) => KIND_KEYS[k] === key);
-					if (kind === "database") {
+					if (kind && kind !== "runtime" && kind !== "webApp") {
 						problems.push(
-							`Environment "${environment}" services.databases: a database is a resource, not a service; add it with telos resource create database <Name> --env ${environment} --on <provider>, or from the environment's canvas in the console.`,
+							`Environment "${environment}" services.${KIND_KEYS[kind]}: a ${kind} is a resource, not a service; add it from the environment's canvas in Telos Console.`,
 						);
 						continue;
 					}
@@ -182,14 +185,19 @@ export function validateConfigDocument(
 		}
 		const bindings = (spec as { bindings?: unknown }).bindings;
 		problems.push(...bindingProblems(bindings, `Environment "${environment}"`));
-		if (names && bindings && typeof bindings === "object")
-			for (const declared of Object.keys(
-				(bindings as ResourceBindings).databases ?? {},
-			))
-				if (!names.databases.includes(declared))
-					problems.push(
-						`Environment "${environment}" bindings.databases.${declared}: the application declares no database named "${declared}". Declared: ${names.databases.join(", ") || "none"}.`,
-					);
+		if (names && bindings && typeof bindings === "object") {
+			for (const kind of ["database", "bucket", "cache"] as const) {
+				const key = KIND_KEYS[kind];
+				if (names[key] === undefined) continue;
+				for (const declared of Object.keys(
+					(bindings as ResourceBindings)[key] ?? {},
+				))
+					if (!names[key].includes(declared))
+						problems.push(
+							`Environment "${environment}" bindings.${key}.${declared}: the application declares no ${kind} named "${declared}". Declared: ${names[key].join(", ") || "none"}.`,
+						);
+			}
+		}
 		if (names && bindingProblems(bindings, "").length === 0)
 			problems.push(
 				...databaseBindingProblems(
@@ -198,6 +206,8 @@ export function validateConfigDocument(
 					`Environment "${environment}"`,
 				),
 			);
+		if (spec.tracing !== undefined && typeof spec.tracing !== "boolean")
+			problems.push(`${environment}: tracing must be a boolean.`);
 		if (spec.runtimeSettings !== undefined) {
 			if (
 				!spec.runtimeSettings ||
@@ -304,7 +314,7 @@ export function validateConfigDocument(
 	return problems;
 }
 
-/** Declare the application's host and environments; the default export of `telos.config.ts`. */
+/** Validate provider instances and environment settings for programmatic deployments. */
 export function defineTelosConfig(
 	config: Omit<TelosConfig, "environments"> & {
 		readonly environments?: TelosConfig["environments"];
@@ -339,7 +349,7 @@ export function defineTelosConfig(
 					`Environment "${environment}": "${key}" is no longer set per kind. Say what each runtime or web app runs on by name under services, or give the environment one provider.`,
 				);
 		}
-		for (const kind of COMPONENT_PHASES) {
+		for (const kind of ["database", "runtime", "webApp"] as const) {
 			const key = KIND_KEYS[kind];
 			for (const [service, provider] of Object.entries(
 				entry.services?.[key] ?? {},

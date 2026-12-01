@@ -1,6 +1,8 @@
-import { createTestApp, type TestApp } from "telos/testing";
+import { port } from "telos/port";
+import { createTestApp, provide, type TestApp } from "telos/testing";
 import { afterEach, expect, it } from "vitest";
 import { notes } from "~telos/clients";
+import { notifications } from "./notifications.port.ts";
 import { RecordingNotifier } from "./notifications.recording.ts";
 
 let app: TestApp | undefined;
@@ -11,7 +13,7 @@ afterEach(async () => {
 
 it("notifies the channel when a note is created", async () => {
 	const recorder = new RecordingNotifier();
-	app = await createTestApp({ ports: { Notifications: recorder } });
+	app = await createTestApp({ overrides: [provide(notifications, recorder)] });
 	const created = await notes.create({ title: "Ping" });
 	expect(recorder.events).toEqual([
 		{ kind: "noteCreated", noteId: created.id, title: "Ping" },
@@ -20,7 +22,7 @@ it("notifies the channel when a note is created", async () => {
 
 it("does not notify when the command fails", async () => {
 	const recorder = new RecordingNotifier();
-	app = await createTestApp({ ports: { Notifications: recorder } });
+	app = await createTestApp({ overrides: [provide(notifications, recorder)] });
 	await expect(notes.create({ title: " " })).rejects.toMatchObject({
 		code: "titleRequired",
 	});
@@ -28,9 +30,10 @@ it("does not notify when the command fails", async () => {
 });
 
 it("rejects overrides for ports that are not declared", async () => {
-	await expect(createTestApp({ ports: { Payments: {} } })).rejects.toThrow(
-		/No port named "Payments"/u,
-	);
+	const payments = port("Payments", { default: () => ({}) });
+	await expect(
+		createTestApp({ overrides: [provide(payments, {})] }),
+	).rejects.toThrow(/No port named "Payments"/u);
 });
 
 it("keeps the note when the channel fails after commit", async () => {
@@ -39,7 +42,7 @@ it("keeps the note when the channel fails after commit", async () => {
 			throw new Error("webhook down");
 		},
 	};
-	app = await createTestApp({ ports: { Notifications: failing } });
+	app = await createTestApp({ overrides: [provide(notifications, failing)] });
 	const created = await notes.create({ title: "Still saved" });
 	expect((await notes.get({ id: created.id })).title).toBe("Still saved");
 });

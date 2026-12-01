@@ -16,7 +16,7 @@ export interface Notifier {
  * The notification channel, declared once. Adapters live in sibling files
  * named by implementation (`notifications.webhook.ts`), each loaded only by
  * the mode that uses it. Tests may pass their own instance through
- * `createTestApp({ ports: { Notifications } })`.
+ * `createTestApp({ overrides: [provide(notifications, recorder)] })`.
  */
 export const notifications = port<Notifier>("Notifications", {
 	default: async () => {

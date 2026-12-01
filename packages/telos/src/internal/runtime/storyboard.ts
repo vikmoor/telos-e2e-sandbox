@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BusinessError } from "../../api/error.ts";
 import { ApiError } from "../../api/index.ts";
+import { runtimeSpan } from "../../trace/index.ts";
 
 export type StoryboardStepKind =
 	| "command"
@@ -238,6 +239,16 @@ export function traceStoryboardStep<T>(
 	classify?: (result: Awaited<T>) => StepResultClassification,
 	onThrowStatus?: "rolled_back",
 ): T {
+	const work = fn;
+	fn = () =>
+		runtimeSpan(
+			descriptor.kind,
+			descriptor.target,
+			work,
+			descriptor.method ? { method: descriptor.method } : {},
+			(value) => classify?.(value).status,
+			onThrowStatus,
+		);
 	if (!isStoryboardActive()) return fn();
 
 	const startedAt = performance.now();

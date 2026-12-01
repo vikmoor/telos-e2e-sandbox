@@ -16,6 +16,7 @@ import { callControl } from "telos/internal/control-socket";
 import { startApp } from "telos/internal/host";
 import type { InvocationResult } from "telos/internal/invoke";
 import { logger } from "telos/internal/runtime";
+import type { DeploymentPlan } from "telos/platform";
 import { buildDirectory } from "./build.ts";
 
 async function dispatchInternal(
@@ -51,36 +52,142 @@ async function dispatchInternal(
 			`No deployment plan for "${stage}". Deploy or sync this environment first.`,
 		);
 	const scope = await resolveScope(loaded, host, plan.application, stage);
-	const runtime = plan.runtimes[0];
-	if (!runtime) throw new Error("No deployed runtime.");
-	const provider = providerForComponent(scope.entry, "runtime", runtime.name);
-	if (!provider.control)
-		throw new Error(
-			`Provider "${provider.name}" does not support operator invocation.`,
-		);
 	const receipt = await host.records.getReceipt(plan.application, stage);
 	if (!receipt) throw new Error(`No deployment receipt for "${stage}".`);
-	return provider.control(
-		{
-			root,
-			stage,
-			plan,
-			receipt,
-			buildDirectory: buildDirectory(root),
-			stageDirectory: stageDirectory(root, stage),
-			secrets:
-				provider.name === "local"
-					? await stageSecrets(
-							host,
-							scope,
-							plan,
-							assignProviders(scope.entry, plan),
-						)
-					: {},
-			log: (message) => console.error(message),
-		},
-		request,
-	);
+	const call: RuntimeControl = async (runtime, request) => {
+		const provider = providerForComponent(scope.entry, "runtime", runtime.name);
+		if (!provider.control)
+			throw new Error(
+				`Provider "${provider.name}" does not support operator invocation.`,
+			);
+		return provider.control(
+			{
+				root,
+				stage,
+				plan:
+					provider.name === "local" ? plan : { ...plan, runtimes: [runtime] },
+				receipt,
+				buildDirectory: buildDirectory(root),
+				stageDirectory: stageDirectory(root, stage),
+				secrets:
+					provider.name === "local"
+						? await stageSecrets(
+								host,
+								scope,
+								plan,
+								assignProviders(scope.entry, plan),
+							)
+						: {},
+				log: (message) => console.error(message),
+			},
+			request,
+		);
+	};
+
+	return dispatchStageControl(plan.runtimes, request, call);
+}
+
+type Runtime = DeploymentPlan["runtimes"][number];
+type RuntimeControl = (
+	runtime: Runtime,
+	request: ControlRequest,
+) => Promise<InvocationResult>;
+
+export async function dispatchStageControl(
+	deployed: readonly Runtime[],
+	request: ControlRequest,
+	call: RuntimeControl,
+): Promise<InvocationResult> {
+	const primary = deployed[0];
+	if (!primary) throw new Error("No deployed runtime.");
+
+	if (request.action === "events.drain" && request.subscription === undefined) {
+		const workers = deployed.filter((runtime) => runtime.eventWorker);
+		const runtimes = [];
+		let partial = false;
+		let processed = 0;
+		for (const runtime of workers.length ? workers : [primary]) {
+			try {
+				const result = await call(runtime, { ...request, summary: false });
+				runtimes.push({ runtime: runtime.name, ...result });
+				partial ||= !result.ok;
+				if (
+					result.ok &&
+					result.value &&
+					typeof result.value === "object" &&
+					"processed" in result.value &&
+					typeof result.value.processed === "number"
+				)
+					processed += result.value.processed;
+			} catch (error) {
+				partial = true;
+				runtimes.push({
+					runtime: runtime.name,
+					ok: false,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}
+		let summary: InvocationResult;
+		try {
+			summary = await call(primary, { action: "events.summary" });
+		} catch (error) {
+			summary = {
+				ok: false,
+				kind: "failed",
+				error: {
+					code: "events_summary_failed",
+					message: error instanceof Error ? error.message : String(error),
+				},
+			};
+		}
+		const details = {
+			processed,
+			runtimes,
+			...(summary.ok
+				? { queues: summary.value }
+				: { summaryError: summary.error }),
+		};
+		if (partial || !summary.ok)
+			return {
+				ok: false,
+				kind: "failed",
+				error: {
+					code: "events_drain_incomplete",
+					message: "Stage drain did not complete on every runtime.",
+					details,
+				},
+			};
+		return { ok: true, value: details };
+	}
+
+	let runtime = primary;
+	if ("subscription" in request && request.subscription !== undefined) {
+		const subscription = request.subscription;
+		runtime =
+			deployed.find((entry) => entry.subscriptions?.includes(subscription)) ??
+			primary;
+		// The operator runtime also sees deliveries left behind by removed subscriptions.
+	} else if (
+		request.action === "audit.list" ||
+		request.action === "audit.inspect"
+	) {
+		runtime =
+			deployed.find((entry) => entry.modules.includes(request.module)) ??
+			primary;
+	} else if (request.action === "mail.inspect") {
+		runtime =
+			deployed.find((entry) => entry.mailers?.includes(request.mailer)) ??
+			primary;
+	} else if (request.action === "schedules.run") {
+		runtime =
+			deployed.find((entry) => entry.schedules?.includes(request.schedule)) ??
+			deployed.find((entry) =>
+				entry.modules.includes(request.schedule.split(".")[0] ?? ""),
+			) ??
+			primary;
+	}
+	return call(runtime, request);
 }
 
 /** Reserve stdout for the result envelope, including when app adapters log. */

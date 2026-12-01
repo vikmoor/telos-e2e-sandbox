@@ -60,9 +60,8 @@ const PLACEHOLDER_DATABASE = "telos";
  * branch. Each instance records which project and branch it is
  * (`NeonIdentity`). Runtimes get the pooled connection
  * string; migrations use the direct one. A database is a resource, never
- * part of an environment's configuration: create one on Neon with
- * `telos resource create database <Name> --env <environment> --on neon`,
- * or in the console.
+ * part of an environment's configuration. Telos Console provisions it in the
+ * selected Neon account.
  */
 export function neon(options: NeonOptions = {}): Provider {
 	const apiKeySecret = options.apiKeySecret ?? "NeonApiKey";
@@ -197,7 +196,7 @@ export function neon(options: NeonOptions = {}): Provider {
 					parentId = source.identity.branch;
 				} else if (fork.sourceIsFork) {
 					throw new Error(
-						`${what} is itself a fork, and its record names no Neon branch, so Telos cannot tell which branch holds its data. Create it again there (telos resource create ${fork.from.kind} ${fork.from.name} --env ${fork.from.owner.name}) to record its branch, then fork it.`,
+						`${what} is itself a fork, and its record names no Neon branch, so Telos cannot tell which branch holds its data. Recreate it in Telos Console to record its branch, then fork it.`,
 					);
 				}
 				// Otherwise the source is a fresh instance recorded before Telos kept its branch: its databases are on

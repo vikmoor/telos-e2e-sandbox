@@ -5,6 +5,7 @@ export type BuiltinApiErrorCode =
 	| "forbidden"
 	| "not_found"
 	| "conflict"
+	| "rate_limited"
 	| "unprocessable"
 	| "internal";
 
@@ -15,6 +16,7 @@ const STATUS_BY_CODE: Record<BuiltinApiErrorCode, number> = {
 	not_found: 404,
 	conflict: 409,
 	unprocessable: 422,
+	rate_limited: 429,
 	internal: 500,
 };
 
@@ -55,6 +57,15 @@ export class ApiError extends Error {
 			options.status ??
 			(isBuiltinApiErrorCode(code) ? STATUS_BY_CODE[code] : 500);
 		this.details = options.details;
+	}
+
+	get retryAfterMs(): number | undefined {
+		if (this.code !== "rate_limited") return undefined;
+		const ms = (this.details as { retryAfterMs?: unknown } | null)
+			?.retryAfterMs;
+		return typeof ms === "number" && Number.isFinite(ms) && ms >= 0
+			? ms
+			: undefined;
 	}
 
 	static badRequest(message = "Bad request", details?: unknown): ApiError {

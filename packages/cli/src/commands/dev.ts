@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { watch } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { generate } from "@telos/compiler";
+import { type ApplicationManifest, generate } from "@telos/compiler";
 import type { WebApp, WebAppConfig } from "telos/web";
 import { parseArgs } from "../args.ts";
 import type { Command } from "../index.ts";
@@ -35,10 +35,10 @@ type WebProcess = {
 async function startWebApps(
 	root: string,
 	apiUrl: string,
+	webApps: ApplicationManifest["webApps"],
 ): Promise<WebProcess[]> {
-	const { manifest } = generate(root);
 	const started: WebProcess[] = [];
-	for (const entry of manifest.webApps) {
+	for (const entry of webApps) {
 		const module = (await import(resolve(root, entry.file))) as Record<
 			string,
 			unknown
@@ -73,14 +73,16 @@ export const dev: Command = {
 	name: "dev",
 	summary:
 		"Run the app and its web apps locally; the API restarts on backend changes",
-	async run({ root, args }) {
+	async run({ root, args, generated }) {
 		const { flags } = parseArgs(args);
 		const port = flags.port ?? "3000";
 		const entry = join(import.meta.dirname, "..", "dev-entry.ts");
-		const { manifest } = generate(root);
+		const manifest = generated ?? generate(root).manifest;
 		const webDirectories = manifest.webApps.map((app) => app.directory);
 		let child: ChildProcess | undefined;
 		let restarting = false;
+		let shuttingDown = false;
+		let reload = Promise.resolve();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 
 		const start = () => {
@@ -98,20 +100,35 @@ export const dev: Command = {
 		};
 		const stop = () =>
 			new Promise<void>((resolve) => {
-				if (!child || child.exitCode !== null) return resolve();
+				if (!child || child.exitCode !== null || child.signalCode !== null)
+					return resolve();
 				child.once("exit", () => resolve());
 				child.kill("SIGTERM");
 			});
 		const restart = async (reason: string) => {
+			if (shuttingDown) return;
 			restarting = true;
 			console.log(`telos dev: ${reason}, restarting`);
 			await stop();
-			restarting = false;
-			start();
+			if (shuttingDown) return;
+			try {
+				generate(root);
+				start();
+			} catch (error) {
+				console.error(
+					`telos dev: ${error instanceof Error ? error.message : String(error)}\nWaiting for changes.`,
+				);
+			} finally {
+				restarting = false;
+			}
 		};
 
 		start();
-		const webApps = await startWebApps(root, `http://localhost:${port}`);
+		const webApps = await startWebApps(
+			root,
+			`http://localhost:${port}`,
+			manifest.webApps,
+		);
 		const watcher = watch(root, { recursive: true }, (_event, filename) => {
 			if (
 				!filename ||
@@ -119,14 +136,20 @@ export const dev: Command = {
 			)
 				return;
 			if (timer) clearTimeout(timer);
-			timer = setTimeout(() => void restart(`${filename} changed`), 150);
+			timer = setTimeout(() => {
+				reload = reload.then(() => restart(`${filename} changed`));
+			}, 150);
 		});
 
 		await new Promise<void>((resolve) => {
 			const quit = async () => {
+				if (shuttingDown) return;
+				shuttingDown = true;
 				restarting = true;
 				watcher.close();
+				clearTimeout(timer);
 				for (const app of webApps) app.child.kill("SIGTERM");
+				await reload;
 				await stop();
 				resolve();
 			};

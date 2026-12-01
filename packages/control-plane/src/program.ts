@@ -3,12 +3,15 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as pulumi from "@pulumi/pulumi";
 import {
+	type BucketAccess,
+	type CacheAccess,
 	COMPONENT_PHASES,
 	type ComponentKind,
 	type DatabaseAccess,
 	type DeploymentPlan,
 	type EnvironmentConfig,
 	KIND_KEYS,
+	type KindKey,
 	type PreviewContext,
 	type Provider,
 	type RealizedOutputs,
@@ -32,22 +35,30 @@ export type ProgramOptions = {
 	 * own, and the application only connects to them and migrates them.
 	 */
 	readonly databases: Readonly<Record<string, DatabaseAccess>>;
+	readonly buckets?: Readonly<Record<string, BucketAccess>>;
+	readonly caches?: Readonly<Record<string, CacheAccess>>;
 };
 
 /** Anything with the three resource lists: a plan or a stage shape. */
 export type Kinded = {
 	readonly runtimes: readonly { readonly name: string }[];
 	readonly databases: readonly { readonly name: string }[];
+	readonly buckets?: readonly { readonly name: string }[];
+	readonly caches?: readonly { readonly name: string }[];
 	readonly webApps: readonly { readonly name: string }[];
 };
 
 /** Which kinds a stage actually has resources of. */
 export function presentKinds(shape: Kinded): readonly ComponentKind[] {
-	return COMPONENT_PHASES.filter((kind) => shape[KIND_KEYS[kind]].length > 0);
+	return COMPONENT_PHASES.filter(
+		(kind) => (shape[KIND_KEYS[kind]]?.length ?? 0) > 0,
+	);
 }
 
 const KIND_WORD: Readonly<Record<ComponentKind, string>> = {
 	database: "databases",
+	bucket: "buckets",
+	cache: "caches",
 	runtime: "runtimes",
 	webApp: "web apps",
 };
@@ -58,7 +69,10 @@ export function providerForComponent(
 	kind: ComponentKind,
 	name: string,
 ): Provider {
-	const placed = entry.services?.[KIND_KEYS[kind]]?.[name];
+	const placed =
+		kind === "bucket" || kind === "cache"
+			? undefined
+			: entry.services?.[KIND_KEYS[kind]]?.[name];
 	const provider = placed ?? entry.provider;
 	if (!provider.supports.includes(kind)) {
 		throw new Error(
@@ -77,7 +91,8 @@ export type Assignment = {
 	readonly main: boolean;
 	readonly kinds: readonly ComponentKind[];
 	readonly names: Readonly<
-		Record<"runtimes" | "databases" | "webApps", readonly string[]>
+		Record<"runtimes" | "databases" | "webApps", readonly string[]> &
+			Partial<Record<"buckets" | "caches", readonly string[]>>
 	>;
 };
 
@@ -100,13 +115,14 @@ export function assignProviders(
 		provider: Provider;
 		main: boolean;
 		kinds: ComponentKind[];
-		names: Record<"runtimes" | "databases" | "webApps", string[]>;
+		names: Record<"runtimes" | "databases" | "webApps", string[]> &
+			Partial<Record<"buckets" | "caches", string[]>>;
 	}[] = [];
 	const whole = isWholeStage(entry.provider);
 	for (const kind of COMPONENT_PHASES) {
-		if (kind === "database" && !whole) continue;
+		if (kind !== "runtime" && kind !== "webApp" && !whole) continue;
 		const key = KIND_KEYS[kind];
-		for (const resource of shape[key]) {
+		for (const resource of shape[key] ?? []) {
 			const provider = providerForComponent(entry, kind, resource.name);
 			let assignment = assignments.find((a) => a.provider === provider);
 			if (!assignment) {
@@ -119,6 +135,7 @@ export function assignProviders(
 				assignments.push(assignment);
 			}
 			if (!assignment.kinds.includes(kind)) assignment.kinds.push(kind);
+			assignment.names[key] ??= [];
 			assignment.names[key].push(resource.name);
 		}
 	}
@@ -127,14 +144,16 @@ export function assignProviders(
 
 /** The plan (or shape) with only the resources an assignment owns. */
 export function sliceFor<T extends Kinded>(plan: T, assignment: Assignment): T {
-	const keep = (key: "runtimes" | "databases" | "webApps") =>
-		plan[key].filter((resource) =>
-			assignment.names[key].includes(resource.name),
+	const keep = (key: KindKey) =>
+		(plan[key] ?? []).filter((resource) =>
+			assignment.names[key]?.includes(resource.name),
 		);
 	return {
 		...plan,
 		runtimes: keep("runtimes"),
 		databases: keep("databases"),
+		...(plan.buckets ? { buckets: keep("buckets") } : {}),
+		...(plan.caches ? { caches: keep("caches") } : {}),
 		webApps: keep("webApps"),
 	} as T;
 }
@@ -148,6 +167,12 @@ export function slicePlan<T extends Kinded>(
 		...plan,
 		runtimes: kinds.includes("runtime") ? plan.runtimes : [],
 		databases: kinds.includes("database") ? plan.databases : [],
+		...(plan.buckets
+			? { buckets: kinds.includes("bucket") ? plan.buckets : [] }
+			: {}),
+		...(plan.caches
+			? { caches: kinds.includes("cache") ? plan.caches : [] }
+			: {}),
 		webApps: kinds.includes("webApp") ? plan.webApps : [],
 	} as T;
 }
@@ -165,6 +190,7 @@ export function groupTag(names: readonly string[]): string {
 export const OUTPUT = {
 	databaseUrl: (name: string) => `databaseUrl_${name}`,
 	migrated: (name: string) => `migrated_${name}`,
+	runtimeTracing: (name: string) => `runtimeTracing_${name}`,
 	runtimeUrl: (name: string) => `runtimeUrl_${name}`,
 	webAppUrl: (name: string) => `webAppUrl_${name}`,
 	details: (provider: string) => `details_${provider}`,
@@ -215,6 +241,18 @@ export function stageProgram(
 		]);
 		const { plan } = options;
 		let upstream: RealizedOutputs = {
+			buckets: Object.fromEntries(
+				Object.entries(options.buckets ?? {}).map(([name, access]) => [
+					name,
+					pulumiSdk.output(access),
+				]),
+			),
+			caches: Object.fromEntries(
+				Object.entries(options.caches ?? {}).map(([name, access]) => [
+					name,
+					pulumiSdk.secret(access),
+				]),
+			),
 			databases: Object.fromEntries(
 				Object.entries(options.databases).map(([name, access]) => [
 					name,
@@ -233,6 +271,15 @@ export function stageProgram(
 		const migrations: pulumi.Resource[] = [];
 		const webAppUrls: Record<string, pulumi.Output<string> | undefined> = {};
 		const assignments = assignProviders(options.entry, plan);
+		if (
+			plan.files &&
+			assignments.filter((assignment) => assignment.names.runtimes.length > 0)
+				.length > 1
+		) {
+			throw new Error(
+				"File collections require all application runtimes to share one runtime provider.",
+			);
+		}
 		for (const kind of presentKinds(plan)) {
 			// Every provider with resources of this kind contributes, each seeing only its own.
 			const owners = assignments.filter((a) => a.kinds.includes(kind));
@@ -247,7 +294,7 @@ export function stageProgram(
 				);
 				const group =
 					twins.length > 1 && !assignment.main
-						? groupTag(assignment.names[KIND_KEYS[kind]])
+						? groupTag(assignment.names[KIND_KEYS[kind]] ?? [])
 						: undefined;
 				if (!provider.realize) {
 					throw new Error(
@@ -258,6 +305,9 @@ export function stageProgram(
 					root: options.root,
 					stage: options.stage,
 					kind,
+					...(options.entry.tracing !== undefined
+						? { tracing: options.entry.tracing }
+						: {}),
 					plan: slicePlan(sliceFor(plan, assignment), [kind]),
 					buildDirectory: options.buildDirectory,
 					stageDirectory: options.stageDirectory,
@@ -272,11 +322,13 @@ export function stageProgram(
 				});
 				upstream = {
 					databases: { ...upstream.databases, ...realized.databases },
+					buckets: { ...upstream.buckets, ...realized.buckets },
+					caches: { ...upstream.caches, ...realized.caches },
 					runtimes: { ...upstream.runtimes, ...realized.runtimes },
 				};
 				for (const [app, { url }] of Object.entries(realized.webApps ?? {}))
 					webAppUrls[app] = url;
-				for (const name of assignment.names[KIND_KEYS[kind]])
+				for (const name of assignment.names[KIND_KEYS[kind]] ?? [])
 					realizedBy[name] = provider.name;
 				if (realized.details) {
 					details[provider.name] = {
@@ -329,6 +381,9 @@ export function stageProgram(
 						);
 					}
 					outputs[OUTPUT.runtimeUrl(runtime.name)] = realizedRuntime.url;
+					if (realizedRuntime.tracing)
+						outputs[OUTPUT.runtimeTracing(runtime.name)] =
+							realizedRuntime.tracing;
 				}
 			}
 			if (kind === "webApp") {

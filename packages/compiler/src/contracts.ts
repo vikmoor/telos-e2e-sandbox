@@ -4,13 +4,14 @@ import { canonicalJson, type WireSchema } from "telos/internal/wire";
 import { validateBackground } from "telos/jobs";
 import ts from "typescript";
 import {
-	callOf,
 	type LiteralObject,
+	literalValue,
 	locationOf,
+	staticExpression,
 	staticLiteralObject,
 	staticObjectEntries,
 } from "./ast.ts";
-import { isApiHelper } from "./symbols.ts";
+import { factoryOf, isApiHelper, symbolAt } from "./symbols.ts";
 
 const HTTP_METHODS = new Set<string>(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
@@ -63,6 +64,18 @@ export function schemaFor(
 	const literal = literalSchema(type);
 	if (literal) return literal;
 	if (type.aliasSymbol?.name === "JsonValue") return { kind: "json" };
+	// Catalog endpoints carry compiler-generated wire schemas as JSON documents.
+	// Their recursive types describe the documents rather than the API envelope.
+	if (
+		type.aliasSymbol?.name === "WireSchema" &&
+		type.aliasSymbol.declarations?.some((declaration) =>
+			declaration
+				.getSourceFile()
+				.fileName.replaceAll("\\", "/")
+				.endsWith("/telos/src/internal/wire/index.ts"),
+		)
+	)
+		return { kind: "json" };
 	if (type.flags & ts.TypeFlags.String) return { kind: "string" };
 	if (type.flags & ts.TypeFlags.Number) return { kind: "number" };
 	if (type.flags & ts.TypeFlags.Boolean) return { kind: "boolean" };
@@ -409,7 +422,7 @@ type InputSpec = {
 	readonly refined: boolean;
 };
 
-/** Extract `input` Standard Schema or `type<T>()` from `api()` options. */
+/** Extract `input` Standard Schema or `type<T>()` from operation options. */
 function inputSpecOf(
 	checker: ts.TypeChecker,
 	optionsNode: ts.Expression,
@@ -418,7 +431,7 @@ function inputSpecOf(
 	const property = staticObjectEntries(
 		checker,
 		optionsNode,
-		"api() options",
+		"operation options",
 	).get("input");
 	if (!property) return undefined;
 	const schemaType = checker.getTypeAtLocation(property);
@@ -435,14 +448,14 @@ function inputSpecOf(
 		: undefined;
 	if (!inputType || !outputType) {
 		throw new Error(
-			"api() input must be a Standard Schema or type<T>() whose types are known to TypeScript.",
+			"Operation input must be a Standard Schema or type<T>() whose types are known to TypeScript.",
 		);
 	}
 	const isTypeOnly = isTypeContractType(schemaType, property, program);
 	return { inputType, outputType, refined: !isTypeOnly };
 }
 
-/** Extract explicit `output: type<T>()` from `api()` options. */
+/** Extract explicit `output: type<T>()` from operation options. */
 function outputTypeOf(
 	checker: ts.TypeChecker,
 	optionsNode: ts.Expression,
@@ -451,12 +464,12 @@ function outputTypeOf(
 	const property = staticObjectEntries(
 		checker,
 		optionsNode,
-		"api() options",
+		"operation options",
 	).get("output");
 	if (!property) return undefined;
 	const schemaType = checker.getTypeAtLocation(property);
 	if (!isTypeContractType(schemaType, property, program)) {
-		throw new Error("api() output must be a type<T>() contract.");
+		throw new Error("Operation output must be a type<T>() contract.");
 	}
 	const standard = propertyTypeOf(checker, schemaType, "~standard");
 	const types = standard
@@ -468,7 +481,7 @@ function outputTypeOf(
 		: undefined;
 	if (!outputType) {
 		throw new Error(
-			"api() output must be a type<T>() whose type is known to TypeScript.",
+			"Operation output must be a type<T>() whose type is known to TypeScript.",
 		);
 	}
 	return outputType;
@@ -570,7 +583,101 @@ function idempotencyOf(
 	};
 }
 
-/** Compile one `api(options, handler)` declaration into its contract. */
+function operationPolicies(
+	checker: ts.TypeChecker,
+	program: ts.Program | undefined,
+	options: ts.Expression | undefined,
+	mode: ApiMode,
+	context: string,
+): Pick<ApiContract, "cache" | "rateLimit"> {
+	if (!options) return {};
+	const entries = staticObjectEntries(checker, options, context);
+	const policies: {
+		cache?: NonNullable<ApiContract["cache"]>;
+		rateLimit?: NonNullable<ApiContract["rateLimit"]>;
+	} = {};
+	for (const kind of ["cache", "rateLimit"] as const) {
+		const policy = entries.get(kind);
+		if (!policy) continue;
+		if (mode === "raw" || (kind === "cache" && mode !== "query"))
+			throw new Error(
+				`${context} cannot apply ${kind} to a ${mode} operation.`,
+			);
+		const fields = staticObjectEntries(checker, policy, `${context} ${kind}`);
+		const handleKey = kind === "cache" ? "store" : "limiter";
+		for (const field of fields.keys())
+			if (
+				field !== handleKey &&
+				field !== "scope" &&
+				!(kind === "cache" && field === "ttlSeconds")
+			)
+				throw new Error(
+					`${context} has unknown ${kind} policy option "${field}".`,
+				);
+		const handle = fields.get(handleKey);
+		const declaration =
+			handle && staticExpression(checker, handle, context, new Set());
+		if (
+			!declaration ||
+			!ts.isCallExpression(declaration) ||
+			(program
+				? factoryOf(program, declaration)
+				: symbolAt(checker, declaration.expression)?.name) !== kind ||
+			!declaration.arguments[0]
+		)
+			throw new Error(
+				`${context} ${kind} requires a declared ${kind} resource.`,
+			);
+		const name = literalValue(
+			staticExpression(checker, declaration.arguments[0], context, new Set()),
+			context,
+		);
+		if (typeof name !== "string")
+			throw new Error(`${context} requires a named ${kind} resource.`);
+		const scope = fields.get("scope");
+		const scopeType = scope && checker.getTypeAtLocation(scope);
+		const scoped = !!scopeType?.getCallSignatures().length;
+		if (kind === "cache") {
+			if (
+				!scoped &&
+				!(scopeType?.isStringLiteral() && scopeType.value === "public")
+			)
+				throw new Error(
+					`${context} cache scope must be "public" or an authorization callback.`,
+				);
+			const ttl = fields.get("ttlSeconds");
+			const seconds =
+				ttl &&
+				literalValue(
+					staticExpression(checker, ttl, context, new Set()),
+					context,
+				);
+			if (
+				typeof seconds !== "number" ||
+				!Number.isSafeInteger(seconds) ||
+				seconds < 1 ||
+				seconds > Math.floor(Number.MAX_SAFE_INTEGER / 1000)
+			)
+				throw new Error(
+					`${context} cache ttlSeconds must be a positive integer.`,
+				);
+			policies.cache = {
+				store: name,
+				ttlSeconds: seconds,
+				scope: scoped ? "scoped" : "public",
+			};
+		} else {
+			if (scope && !scoped)
+				throw new Error(
+					`${context} rateLimit scope must be an authorization callback.`,
+				);
+			policies.rateLimit = { limiter: name, scope: scoped ? "scoped" : "app" };
+		}
+	}
+	return policies;
+}
+
+/** Compile a query, command, or raw HTTP declaration into its wire contract. */
 export function compileEndpoint(
 	checker: ts.TypeChecker,
 	endpoint: EndpointSource,
@@ -580,34 +687,60 @@ export function compileEndpoint(
 	const program = compileOptions.program;
 	const address = `${endpoint.module}.${endpoint.name}`;
 	const context = `API ${address}`;
-	const call = endpoint.call ?? callOf(endpoint.initializer, "api");
+	const call =
+		endpoint.call ??
+		(ts.isCallExpression(endpoint.initializer)
+			? endpoint.initializer
+			: undefined);
 	if (!call) {
 		throw new Error(
-			`${context} must be initialized with a direct api(...) call (${locationOf(endpoint.initializer)}).`,
+			`${context} must be initialized with a direct query(), command(), or rawHttp() call (${locationOf(endpoint.initializer)}).`,
 		);
 	}
-	const [optionsNode, handler] = call.arguments;
-	if (!optionsNode || !handler) {
-		throw new Error(`${context} needs both options and a handler.`);
+	const handler = call.arguments.at(-1);
+	const optionsNode =
+		call.arguments.length === 2 ? call.arguments[0] : undefined;
+	if (!handler || call.arguments.length > 2) {
+		throw new Error(`${context} needs a handler and accepts optional options.`);
 	}
-	const options = staticLiteralObject(
-		checker,
-		optionsNode,
-		`${context} options`,
-		["input", "output"],
-	);
-	const mode = options.mode;
+	const options = optionsNode
+		? staticLiteralObject(checker, optionsNode, `${context} options`, [
+				"input",
+				"output",
+				"cache",
+				"rateLimit",
+			])
+		: {};
+	for (const key of Object.keys(options)) {
+		if (!["http", "background", "idempotency", "errors"].includes(key))
+			throw new Error(`${context} has unknown operation option "${key}".`);
+	}
+	const factory = symbolAt(checker, call.expression)?.name;
+	const mode = factory === "rawHttp" ? "raw" : factory;
 	if (mode !== "query" && mode !== "command" && mode !== "raw") {
-		throw new Error(`${context} mode must be "query", "command", or "raw".`);
+		throw new Error(`${context} must use query(), command(), or rawHttp().`);
 	}
+	const policies = operationPolicies(
+		checker,
+		program,
+		optionsNode,
+		mode,
+		context,
+	);
 	const background = validateBackground(options.background, mode);
-	const expose = options.expose === true;
+	const http = options.http;
+	if (
+		http !== undefined &&
+		(!http || typeof http !== "object" || Array.isArray(http))
+	)
+		throw new Error(`${context} http must be a route object.`);
+	const expose = http !== undefined;
 	if (background?.mode === "required" && expose)
 		throw new Error(
 			`${context}: background.mode required cannot expose a direct HTTP route. Use a separate endpoint that enqueues it.`,
 		);
-	const method = options.method;
-	const path = options.path;
+	const method = http && "method" in http ? http.method : undefined;
+	const path = http && "path" in http ? http.path : undefined;
 	if (
 		method !== undefined &&
 		(typeof method !== "string" || !HTTP_METHODS.has(method))
@@ -632,8 +765,12 @@ export function compileEndpoint(
 			`${context} is unimplemented. Replace unimplemented() with a handler before building.`,
 		);
 	}
-	const inputSpec = inputSpecOf(checker, optionsNode, program);
-	const explicitOutputType = outputTypeOf(checker, optionsNode, program);
+	const inputSpec = optionsNode
+		? inputSpecOf(checker, optionsNode, program)
+		: undefined;
+	const explicitOutputType = optionsNode
+		? outputTypeOf(checker, optionsNode, program)
+		: undefined;
 	if (mode === "raw") {
 		// A raw handler owns its Request and Response; there is no wire contract to extract.
 		if (!expose) throw new Error(`${context} is raw and must be exposed.`);
@@ -738,6 +875,7 @@ export function compileEndpoint(
 			module: endpoint.module,
 			name: endpoint.name,
 			mode: mode as ApiMode,
+			...policies,
 			...(background ? { background } : {}),
 			...(idempotency ? { idempotency } : {}),
 			expose,
@@ -937,6 +1075,7 @@ export function compileEndpoint(
 		module: endpoint.module,
 		name: endpoint.name,
 		mode: mode as ApiMode,
+		...policies,
 		...(background ? { background } : {}),
 		...(idempotency ? { idempotency } : {}),
 		expose,

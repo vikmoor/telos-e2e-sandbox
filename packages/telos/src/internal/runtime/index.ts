@@ -73,6 +73,7 @@ export type RemoteTransport = (
 	runtime: string,
 	request: {
 		readonly action: "invoke";
+		readonly traceparent?: string | undefined;
 		readonly operation: string;
 		readonly input?: unknown;
 	},

@@ -1,6 +1,7 @@
-import { constructAdapter } from "telos/testing";
+import { constructAdapter, provide } from "telos/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type NoteEvent, notifications } from "./notifications.port.ts";
+import { webhookUrl } from "./notifications.secrets.ts";
 
 const event: NoteEvent = { kind: "noteCreated", noteId: "n1", title: "Hello" };
 
@@ -13,7 +14,7 @@ describe("webhook adapter (default)", () => {
 		const fetch = vi.fn(async () => new Response(null, { status: 204 }));
 		vi.stubGlobal("fetch", fetch);
 		const adapter = await constructAdapter(notifications, "default", {
-			secrets: { NotesWebhookUrl: "https://hooks.example.com/notes" },
+			overrides: [provide(webhookUrl, "https://hooks.example.com/notes")],
 		});
 		await adapter.notify(event);
 		expect(fetch).toHaveBeenCalledWith(
@@ -27,7 +28,7 @@ describe("webhook adapter (default)", () => {
 		await expect(
 			(
 				await constructAdapter(notifications, "default", {
-					secrets: { NotesWebhookUrl: "https://hooks.example.com/notes" },
+					overrides: [provide(webhookUrl, "https://hooks.example.com/notes")],
 				})
 			).notify(event),
 		).rejects.toThrow(/502/u);

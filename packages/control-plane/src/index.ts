@@ -10,7 +10,7 @@ export type {
 	Provider,
 	TelosConfig,
 } from "telos/platform";
-export { bindDatabases } from "./bind-databases.ts";
+export { bindDatabases, bindResources } from "./bind-databases.ts";
 export {
 	answers,
 	type BindingResolution,
@@ -19,11 +19,8 @@ export {
 	resolveBindings,
 } from "./bindings.ts";
 export {
-	type ConfigSource,
-	configSource,
 	forgetConfig,
 	loadConfig,
-	loadConfigFile,
 	loadHost,
 	overrideConfig,
 } from "./config.ts";
@@ -75,6 +72,7 @@ export { type RemoteHostOptions, remoteHost } from "./remote-host.ts";
 export {
 	accessBindings,
 	type BoundDatabase,
+	type BoundResource,
 	type ClaimOptions,
 	confirmResourceOwner,
 	DEPLOY_TAKE_OVER,
@@ -89,6 +87,7 @@ export {
 	type ResourceRunner,
 	recordedUses,
 	resolveDatabases,
+	resolveResources,
 	resourceKey,
 	resourceProgram,
 	resourceStack,
@@ -125,5 +124,3 @@ export {
 	stageProviders,
 	stageShape,
 } from "./stage.ts";
-
-export { saveWorkspaceBinding } from "./workspace.ts";

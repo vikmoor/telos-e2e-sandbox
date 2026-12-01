@@ -17,17 +17,14 @@ import type { Command } from "../index.ts";
 
 export const deploy: Command = {
 	name: "deploy",
-	summary:
-		"Build (unless --no-build) and deploy an environment: --env <name>; a preview adds --from <environment> [--ttl 3d]",
-	async run({ root, args }) {
+	summary: "Build and deploy the local environment: --env local [--no-build]",
+	help: "Usage: telos deploy --env local [--no-build]",
+	async run({ root, args, generated }) {
 		const { flags } = parseArgs(args);
 		const stage = flags.stage;
-		if (!stage)
-			throw new Error(
-				"Usage: telos deploy --env <name> [--no-build] [--from <environment> --ttl <n>d]",
-			);
-		const { manifest } = generate(root);
-		await requireLocalOrConsole(root, stage, flags.from);
+		if (!stage) throw new Error("Usage: telos deploy --env local [--no-build]");
+		requireLocalOrConsole(stage, flags.from);
+		const manifest = generated ?? generate(root).manifest;
 		const snapshot = runnerSnapshot();
 		const source = readSourceIdentity(snapshot?.source);
 		// A console run's target, as the console resolved it: deployed as given.
@@ -38,11 +35,13 @@ export const deploy: Command = {
 			flags.origin === "manual"
 				? flags.origin
 				: undefined;
-		const catalog = buildCatalog(root, manifest);
-		const build =
+		const { catalog, manifest: build } =
 			flags["no-build"] === "true"
-				? readBuildManifest(root)
-				: (await runBuild(root)).manifest;
+				? {
+						catalog: buildCatalog(root, manifest),
+						manifest: readBuildManifest(root),
+					}
+				: await runBuild(root, manifest);
 		const receipt = await deployStage({
 			root,
 			stage,

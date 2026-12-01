@@ -2,6 +2,7 @@ import { flushCoverage } from "../internal/runtime/coverage.ts";
 import { bindResource } from "../internal/runtime/index.ts";
 import { constructPort, type Port, type PortMode } from "../port/index.ts";
 import { secretResourceKey } from "../secret/index.ts";
+import type { SecretOverride } from "./overrides.ts";
 
 /**
  * Construct one of a port's adapters through its declared factory, for
@@ -11,9 +12,9 @@ import { secretResourceKey } from "../secret/index.ts";
 export async function constructAdapter<T extends object>(
 	port: Port<T>,
 	mode: PortMode,
-	options: { readonly secrets?: Readonly<Record<string, string>> } = {},
+	options: { readonly overrides?: readonly SecretOverride[] } = {},
 ): Promise<T> {
-	for (const [name, value] of Object.entries(options.secrets ?? {})) {
+	for (const { name, value } of options.overrides ?? []) {
 		bindResource(secretResourceKey(name), value);
 	}
 	const adapter = await constructPort(port, mode);

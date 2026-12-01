@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { validateTtl } from "../internal/data/types.ts";
 import {
 	assertDirectExecutionAllowed,
 	registerBackgroundHandler,
@@ -10,6 +11,11 @@ import { type BackgroundOptions, validateBackground } from "../jobs/index.ts";
 import { isOutcome, type Outcome } from "../support/index.ts";
 import { attachClientContract, type ClientContract } from "./client.ts";
 import { ApiError, BusinessError } from "./error.ts";
+import {
+	applyPolicies,
+	type OperationRateLimit,
+	type QueryCachePolicy,
+} from "./policies.ts";
 
 export {
 	type ClientContract,
@@ -169,16 +175,12 @@ export function currentIdempotency(payload?: unknown): {
 }
 
 export type ApiOptions = {
-	/** `query` reads; `command` writes. Drives HTTP defaults and client semantics. */
-	readonly mode: ApiMode;
+	readonly cache?: QueryCachePolicy;
+	readonly rateLimit?: OperationRateLimit;
 	readonly background?: BackgroundOptions;
 	/** Declarative idempotency key (commands only). Requires `idempotencyConflict` in `errors`. */
 	readonly idempotency?: ApiIdempotencySpec;
-	/** Expose over HTTP. Requires `method` and `path`. */
-	readonly expose?: true;
-	readonly method?: HttpMethod;
-	/** Hono-style path such as `/notes/:id`. Path params merge into the input. */
-	readonly path?: string;
+	readonly http?: { readonly method: HttpMethod; readonly path: string };
 	/**
 	 * Failure kinds this endpoint may return via `fail(kind)`. Exposed endpoints
 	 * map each kind to an HTTP status; unexposed endpoints may pass a plain list
@@ -231,12 +233,12 @@ export type ApiEndpoint<
 	K extends string = string,
 > = Callable<I, O> &
 	ClientContract<I, O, K> & {
-		readonly [API_META]: ApiOptions;
+		readonly [API_META]: ApiOptions & { readonly mode: ApiMode };
 	};
 
 // biome-ignore lint/suspicious/noExplicitAny: variance-erasing bound for generic endpoint parameters
 export type AnyApiEndpoint = ((input: any) => Promise<unknown>) & {
-	readonly [API_META]: ApiOptions;
+	readonly [API_META]: ApiOptions & { readonly mode: ApiMode };
 };
 
 function normalizeErrors(
@@ -247,7 +249,7 @@ function normalizeErrors(
 	if (Array.isArray(errors)) {
 		if (expose) {
 			throw new Error(
-				"An exposed api() must map each error kind to an HTTP status.",
+				"An exposed operation must map each error kind to an HTTP status.",
 			);
 		}
 		for (const kind of errors) {
@@ -288,60 +290,71 @@ function humanize(kind: string): string {
 	return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-/**
- * Declare a typed API endpoint. Export it and register it in a module's
- * `endpoints` object; the compiler follows that registration, extracts the
- * request and response types, and generates typed clients.
- *
- * A handler may return a plain value or an `Outcome`. Outcomes are unwrapped
- * for callers: `ok(value)` resolves to `value`; `fail(kind)` rejects with an
- * ApiError whose code is the kind and whose status comes from `errors`.
- */
-export function api(
-	options: ApiOptions & { readonly mode: "raw" },
+type CommandOptions = ApiOptions & { readonly cache?: never };
+interface OperationFactory<Allowed extends ApiOptions = ApiOptions> {
+	<R>(handler: () => Promise<R>): ApiEndpoint<void, Unwrap<R>, never>;
+	<I, R>(handler: (input: I) => Promise<R>): ApiEndpoint<I, Unwrap<R>, never>;
+	<S extends StandardSchemaV1, R, const O extends Allowed = Allowed>(
+		options: DeclarationOptions<O> & { readonly input: S },
+		handler: (input: InferOutput<S>) => Promise<R>,
+	): ApiEndpoint<InferInput<S>, DeclaredOutput<O, R>, DeclaredKinds<O>>;
+	<R, const O extends Allowed = Allowed>(
+		options: DeclarationOptions<O> & { readonly input?: never },
+		handler: () => Promise<R>,
+	): ApiEndpoint<void, DeclaredOutput<O, R>, DeclaredKinds<O>>;
+	<I, R, const O extends Allowed = Allowed>(
+		options: DeclarationOptions<O> & { readonly input?: never },
+		handler: (input: I) => Promise<R>,
+	): ApiEndpoint<I, DeclaredOutput<O, R>, DeclaredKinds<O>>;
+}
+
+/** Declare a read-only operation. */
+export const query = declareOperation.bind(null, "query") as OperationFactory;
+/** Declare an operation that can write state. */
+export const command = declareOperation.bind(
+	null,
+	"command",
+) as OperationFactory<CommandOptions>;
+/** Declare an HTTP handler that owns the full request and response. */
+export function rawHttp(
+	options: { readonly http: NonNullable<ApiOptions["http"]> },
 	handler: (request: Request) => Promise<Response>,
-): ApiEndpoint<Request, Response, never>;
-export function api<
-	S extends StandardSchemaV1,
-	R,
-	const O extends ApiOptions = ApiOptions,
->(
-	options: DeclarationOptions<O> & { readonly input: S },
-	handler: (input: InferOutput<S>) => Promise<R>,
-): ApiEndpoint<InferInput<S>, DeclaredOutput<O, R>, DeclaredKinds<O>>;
-export function api<R, const O extends ApiOptions = ApiOptions>(
-	options: DeclarationOptions<O>,
-	handler: () => Promise<R>,
-): ApiEndpoint<void, DeclaredOutput<O, R>, DeclaredKinds<O>>;
-export function api<I, R, const O extends ApiOptions = ApiOptions>(
-	options: DeclarationOptions<O>,
-	handler: (input: I) => Promise<R>,
-): ApiEndpoint<I, DeclaredOutput<O, R>, DeclaredKinds<O>>;
-export function api(
-	options: ApiOptions,
-	// biome-ignore lint/suspicious/noExplicitAny: the overloads above fix each handler's parameter type
-	handler: (input: any) => Promise<unknown>,
+): ApiEndpoint<Request, Response, never> {
+	return declareOperation("raw", options, handler) as ApiEndpoint<
+		Request,
+		Response,
+		never
+	>;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: public overloads constrain handler inputs
+type OperationHandler = (input: any) => Promise<unknown>;
+
+function declareOperation(
+	mode: ApiMode,
+	optionsOrHandler: ApiOptions | OperationHandler,
+	explicitHandler?: OperationHandler,
 ): AnyApiEndpoint {
-	if (options.expose && (!options.method || !options.path)) {
-		throw new Error(
-			"An exposed api() requires an explicit HTTP method and path.",
-		);
-	}
-	if (options.mode === "raw") {
-		if (
-			!options.expose ||
+	const handler =
+		typeof optionsOrHandler === "function" ? optionsOrHandler : explicitHandler;
+	if (!handler) throw new Error("An operation requires a handler.");
+	const options =
+		typeof optionsOrHandler === "function" ? {} : optionsOrHandler;
+	if (options.http && (!options.http.method || !options.http.path))
+		throw new Error("An HTTP route requires a method and path.");
+	if (
+		mode === "raw" &&
+		(!options.http ||
 			options.input ||
 			options.output ||
 			options.errors ||
-			options.idempotency
-		) {
-			throw new Error(
-				"A raw api() must be exposed and takes no input schema, output contract, idempotency, or errors table; it handles the Request itself.",
-			);
-		}
-	}
+			options.idempotency)
+	)
+		throw new Error(
+			"rawHttp requires an HTTP route and handles the Request itself.",
+		);
 	if (options.idempotency) {
-		if (options.mode !== "command") {
+		if (mode !== "command") {
 			throw new Error("Idempotency is only supported on command endpoints.");
 		}
 		if (!options.idempotency.key.trim()) {
@@ -354,66 +367,95 @@ export function api(
 			throw new Error("Idempotency operation name must not be empty.");
 		}
 	}
-	validateBackground(options.background, options.mode);
-	if (options.background?.mode === "required" && options.expose)
+	if (
+		options.cache &&
+		(mode !== "query" ||
+			options.cache.store?.kind !== "cache" ||
+			(options.cache.scope !== "public" &&
+				typeof options.cache.scope !== "function"))
+	)
+		throw new Error(
+			"Query caching requires a cache, a positive integer TTL and a public or authenticated scope.",
+		);
+	if (options.cache) validateTtl(options.cache.ttlSeconds);
+	if (
+		options.rateLimit &&
+		(mode === "raw" ||
+			options.rateLimit.limiter?.kind !== "rateLimit" ||
+			(options.rateLimit.scope !== undefined &&
+				typeof options.rateLimit.scope !== "function"))
+	)
+		throw new Error(
+			"An operation rate limit requires a rateLimit declaration and an optional scope callback.",
+		);
+	validateBackground(options.background, mode);
+	if (options.background?.mode === "required" && options.http)
 		throw new Error(
 			"A command with background.mode required cannot expose a direct HTTP route. Use a separate endpoint that enqueues it.",
 		);
-	const errors = normalizeErrors(options.errors, options.expose);
+	const errors = normalizeErrors(
+		options.errors,
+		options.http ? true : undefined,
+	);
 	const schema = options.input;
-	const invoke = async (input?: unknown) =>
-		runOperation(options.mode, async () => {
-			const value = await validateApiInput(schema, input);
-			const runHandler = () => handler(value);
-			let result: unknown;
-			if (options.idempotency) {
-				const spec = options.idempotency;
-				const address = (endpoint as unknown as Record<symbol, unknown>)[
-					Symbol.for("telos.endpoint.address")
-				];
-				const operation =
-					spec.operation ?? (typeof address === "string" ? address : undefined);
-				const record =
-					value && typeof value === "object" && !Array.isArray(value)
-						? (value as Record<string, unknown>)
-						: {};
-				const businessInput: Record<string, unknown> = {};
-				for (const [k, v] of Object.entries(record)) {
-					if (k !== spec.key) businessInput[k] = v;
-				}
-				result = await activeIdempotency.run(
-					{
-						operation,
-						keyField: spec.key,
-						key: record[spec.key],
-						input: businessInput,
-					},
-					runHandler,
-				);
-			} else {
-				result = await runHandler();
-			}
-			if (!isOutcome(result)) return result;
-			if (result.ok) return result.value;
-			const spec = errors[result.kind];
-			if (!spec) {
-				throw new Error(
-					`Endpoint returned undeclared failure kind "${result.kind}". Add it to the api() errors table.`,
-				);
-			}
+	const run = async (value: unknown) => {
+		const runHandler = () => handler(value);
+		let result: unknown;
+		if (options.idempotency) {
+			const spec = options.idempotency;
 			const address = (endpoint as unknown as Record<symbol, unknown>)[
 				Symbol.for("telos.endpoint.address")
 			];
-			if (typeof address === "string")
-				recordCoverage("error", `${address}.${result.kind}`);
-			throw new BusinessError(
-				result.kind,
-				result.message ?? spec.message ?? humanize(result.kind),
+			const operation =
+				spec.operation ?? (typeof address === "string" ? address : undefined);
+			const record =
+				value && typeof value === "object" && !Array.isArray(value)
+					? (value as Record<string, unknown>)
+					: {};
+			const businessInput: Record<string, unknown> = {};
+			for (const [k, v] of Object.entries(record)) {
+				if (k !== spec.key) businessInput[k] = v;
+			}
+			result = await activeIdempotency.run(
 				{
-					status: spec.status,
-					details: result.details,
+					operation,
+					keyField: spec.key,
+					key: record[spec.key],
+					input: businessInput,
 				},
+				runHandler,
 			);
+		} else {
+			result = await runHandler();
+		}
+		if (!isOutcome(result)) return result;
+		if (result.ok) return result.value;
+		const spec = errors[result.kind];
+		if (!spec) {
+			throw new Error(
+				`Endpoint returned undeclared failure kind "${result.kind}". Add it to the operation errors table.`,
+			);
+		}
+		const address = (endpoint as unknown as Record<symbol, unknown>)[
+			Symbol.for("telos.endpoint.address")
+		];
+		if (typeof address === "string")
+			recordCoverage("error", `${address}.${result.kind}`);
+		throw new BusinessError(
+			result.kind,
+			result.message ?? spec.message ?? humanize(result.kind),
+			{
+				status: spec.status,
+				details: result.details,
+			},
+		);
+	};
+	const invoke = (input?: unknown) =>
+		runOperation(mode, async () => {
+			const value = await validateApiInput(schema, input);
+			return options.cache || options.rateLimit
+				? applyPolicies(endpoint, options, value, () => run(value))
+				: run(value);
 		});
 	const endpoint = (async (input?: unknown) => {
 		assertDirectExecutionAllowed(options.background);
@@ -422,7 +464,7 @@ export function api(
 	registerBackgroundHandler(endpoint, invoke);
 	attachClientContract(endpoint, Object.keys(errors));
 	Object.defineProperty(endpoint, API_META, {
-		value: Object.freeze({ ...options, errors }),
+		value: Object.freeze({ ...options, mode, errors }),
 		enumerable: false,
 	});
 	return endpoint;
@@ -451,6 +493,15 @@ export function isApiEndpoint(value: unknown): value is AnyApiEndpoint {
 
 /** The compiled, serializable description of one endpoint. */
 export type ApiContract = {
+	readonly cache?: {
+		readonly store: string;
+		readonly ttlSeconds: number;
+		readonly scope: "public" | "scoped";
+	};
+	readonly rateLimit?: {
+		readonly limiter: string;
+		readonly scope: "app" | "scoped";
+	};
 	readonly address: string;
 	readonly module: string;
 	readonly name: string;
